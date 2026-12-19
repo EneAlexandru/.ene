@@ -33,7 +33,9 @@ def cmd_build(a):
     synopsis = open(a.synopsis_file, encoding="utf-8").read().strip() if a.synopsis_file else (a.synopsis or "")
     ids = {"imdb": a.imdb} if a.imdb else {}
     built = build_title(a.file, model, title=a.title, year=a.year, ids=ids, synopsis=synopsis, synopsis_lang=a.synopsis_lang, tags=tags, people=a.person or [],
-                        srt=srt, kind=a.kind, full_hash=not a.no_sha256, contributor=a.contributor)
+                        srt=srt, kind=a.kind, full_hash=not a.no_sha256, contributor=a.contributor,
+                        **{k: v for k, v in (('cut_threshold', a.cut_threshold), ('frame_width', a.frame_width), ('video_fps', a.video_fps), ('video_frames', a.video_frames),
+                                              ('title_sequences', a.title_sequences), ('tokens', {k: int(n) for k, n in (kv.split('=', 1) for kv in a.tokens or [])} or None)) if v is not None})
     out = a.out or os.path.splitext(a.file)[0] + ".ene"
     n = write_ene(built, out, a.policy)
     master = os.path.splitext(out)[0] + ".master.npz"
@@ -159,12 +161,16 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="ene", description="ENhanced Embedded - the embedding vectors of a video title in one file")
     sp = p.add_subparsers(dest="cmd", required=True)
     s = sp.add_parser("probe", help="ffprobe + hashes -> the source object"); s.add_argument("file"); s.add_argument("--no-sha256", action="store_true"); s.set_defaults(fn=cmd_probe)
-    s = sp.add_parser("build", help="build the .ene of one title (profile ene-1, SPEC §6.1)")
+    s = sp.add_parser("build", help="build the .ene of one title (profile ene-2, SPEC §6.1)")
     s.add_argument("file"); s.add_argument("--title", required=True); s.add_argument("--year", type=int); s.add_argument("--imdb"); s.add_argument("--kind", default="movie", choices=["movie", "episode", "clip"])
     s.add_argument("--synopsis"); s.add_argument("--synopsis-file"); s.add_argument("--synopsis-lang", default="eng", help="ISO 639 code of the synopsis (default eng)")
     s.add_argument("--tags", help="comma-separated tags"); s.add_argument("--person", action="append", help='one cast member or character, e.g. "Frank, the flying squirrel" (repeatable)')
     s.add_argument("--srt", action="append", help="lang=path.srt (repeatable)"); s.add_argument("--policy", default=DEFAULT_POLICY_NAME, choices=_policies())
-    s.add_argument("--contributor", help="named in the description"); s.add_argument("--out"); s.add_argument("--no-sha256", action="store_true"); s.set_defaults(fn=cmd_build)
+    s.add_argument("--contributor", help="named in the description"); s.add_argument("--out"); s.add_argument("--no-sha256", action="store_true")
+    s.add_argument("--cut-threshold", type=float, help="scene score above which a frame is a cut (default 0.3)"); s.add_argument("--frame-width", type=int, help="decode pictures at this width (default: the size the model's token budgets carry)")
+    s.add_argument("--video-fps", type=float, help="frames per second of a sequence handed to the model (default: the model's own)"); s.add_argument("--video-frames", type=int, help="most frames of a sequence handed to the model (default: the model's own)")
+    s.add_argument("--tokens", action="append", metavar="ROW=N", help="soft tokens of a picture in a kind of row: frame=N, sequence=N or title=N (repeatable; default: the model's own budgets)")
+    s.add_argument("--title-sequences", type=int, help="sequences the title row shows (default 6)"); s.set_defaults(fn=cmd_build)
     s = sp.add_parser("rewrite", help="re-emit a .ene under another storage policy (from a .master.npz or from a .ene)"); s.add_argument("source", help=".master.npz (fp32) or .ene")
     s.add_argument("--policy", default=DEFAULT_POLICY_NAME, choices=_policies()); s.add_argument("--out"); s.set_defaults(fn=cmd_rewrite)
     s = sp.add_parser("edit", help="append one packet: change the title's description, remove sections"); s.add_argument("file")

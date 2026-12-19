@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>.ene viewer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/base.css">
+<link rel="stylesheet" href="/static/viewer.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">.ene <small>viewer</small></div>
+  <nav class="nav">
+    <a href="#/explore" data-view="explore">Explorer</a>
+    <a href="#/compare" data-view="compare">Compare <span class="count" id="cmp-count"></span></a>
+  </nav>
+  <div class="spacer"></div>
+  <span class="pill" id="ws-pill"><span>—</span></span>
+  <button class="pill pill-btn" id="model-pill" title="The embedding model serves text / image / audio queries only. It is loaded when you ask for it."><span class="dot"></span><span>model: not loaded</span></button>
+  <button class="icon-btn" id="theme-btn" title="theme: auto / light / dark">◐</button>
+</header>
+
+<div class="app" id="app">
+  <aside class="pane" id="tree-pane">
+    <div class="tree-tools">
+      <button class="btn ghost" id="add-folder" title="Add a folder: every .ene file under it">+ Folder…</button>
+      <button class="btn ghost" id="add-files" title="Add .ene files (several at once)">+ Files…</button>
+      <button class="btn ghost" id="browse" title="Browse the disk in the page">Browse</button>
+      <button class="icon-btn" id="rescan" title="Scan the workspace again">↻</button>
+    </div>
+    <input type="search" id="tree-filter" placeholder="filter titles and sections">
+    <div id="tree"></div>
+    <div class="tree-foot small muted" id="tree-foot"></div>
+  </aside>
+
+  <main id="center">
+    <section class="view" id="view-explore"></section>
+    <section class="view" id="view-compare"></section>
+  </main>
+
+  <aside class="pane" id="inspector"></aside>
+</div>
+
+<div class="veil" id="drop-veil"><div>Drop .ene files or folders</div></div>
+<div class="modal-back" id="modal"></div>
+<div class="toast" id="toast"></div>
+<script type="module" src="/static/main.js"></script>
+</body>
+</html>

@@ -2,11 +2,24 @@
 
 Source of the numbers: `bench/telemetry.md` (aggregated tables), `bench/<slug>.telemetry.json` (everything, per title),
 `bench/<slug>.bench.md` (the dim × quantization × codec grid), all produced by `python -m ene telemetry`; EmbeddingGemma 2 in bf16.
-Section names are those of profile `ene-1` (SPEC §6.1): `title` the title row, `tag`, `chapter` 150 s chapters, `audio.30s` /
-`video.30s` 30 s windows, `frame` one frame per scene cut, `audio.5s` 5 s audio rows. The pipeline measured here also wrote `av.30s`,
-a 30 s window with audio and video in one context; §5 shows it is redundant and `ene-1` does not write it.
 
-**Re-run under `ene-1`** (`bench/telemetry.md`: the same four titles, the mixed window gone, `ene-xdelta` instead of `ene-delta`):
+**What this campaign measured.** A pipeline that cut the timeline on a clock, profile `ene-1`: `title` the title row, `tag`,
+`chapter` 150 s chapters, `audio.30s` / `video.30s` 30 s windows every 15 s, `frame` one frame per scene cut, `audio.5s` 5 s audio
+rows; it also wrote `av.30s`, a 30 s window with audio and video in one context, which §5 shows redundant. The reference pipeline now
+is profile `ene-2` (SPEC §6.1): the timeline cut into sequences, from one scene cut to the next, one `video` and one `audio` row
+each. Its run on the same four titles is `bench/telemetry.md`; what follows here stands for the rows it was measured on.
+
+**Under `ene-2`** (`bench/telemetry.md`): 125–552 sequences per title (median 2.8–8.3 s, longest 68–265 s, shortest one frame);
+4.1–6.1 s of compute per minute at 720p/1080p (9.8–14.5× real time) and 2.9 s/min at 360p; 5.6–21.1 KB/min, 1 070–2 576× below the
+source; int8 + `ene-xdelta` at 488–553 B/row with recall@10 0.952–0.979 (0.963–0.982 at ±1 row). Three things moved. Neighbouring
+sequences are less alike than neighbouring windows (cos 0.75–0.91 against 0.90–0.97; the nearest stored neighbour is the temporal one
+for 7–25 % of the rows against 79–97 %), so the delta step of §3 gains little: `ene-xdelta` lands within 5 % of plain zstd (SPEC §8.1).
+For the same text queries the best `video` row stands higher above its section (2.1–3.4 standard deviations against 1.5–3.1 for
+`video.30s`) and the best `audio` row lower than with a row every 5 s (2.6–2.9 against 2.5–3.8 for `audio.5s`, 2.0–3.2 for
+`audio.30s`). The `frame` rows are the pictures at the cuts in both; the 22 cuts that a rule of one second between cuts used to drop
+are now rows too (2.2–3.2).
+
+**The re-run under `ene-1`** (2026-10-30: the same four titles, the mixed window gone, `ene-xdelta` instead of `ene-delta`):
 5.4–5.7 s of compute per minute at 720p/1080p (10.5–11.2× real time; §1 predicted 5.4) and 3.9 s/min at 360p; 12.8–19.7 KB/min,
 960–1 325× below the source; int8 + `ene-xdelta` at 468–538 B/row with recall@10 0.957–0.970 (0.968–0.986 at ±1 row); a title is
 ready for its first scores 1.0–2.9 ms after `open` under `compact` (SPEC §8.2). One number moved: against per-modality windows the

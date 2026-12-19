@@ -1,9 +1,22 @@
-"""Profile `ene-1` (SPEC §6.1): media -> the model's fp32 vectors (the "master") -> one 1.0 packet under a storage policy.
+"""Profile `ene-2` (SPEC §6.1): media -> the model's fp32 vectors (the "master") -> one 1.0 packet under a storage policy.
 
 One version per build, `REFERENCE` + `TIMELINE`, frames at the source's frame rate; the axis is that rate. Segments are frames
 of the version (§2.3): a span given in seconds is rounded outwards (`floor(t0 · fps)`, `ceil(t1 · fps)`), a scene cut at
-time `t` is the frame `[round(t · fps), +1)`. Every stage is timed through `Telemetry`: wall / CPU time, peak VRAM, RSS,
-items/s, real-time factor. Media decoding (audio, frames at 1 fps, scene cuts) runs in parallel (three ffmpeg processes).
+time `t` is the frame `round(t · fps)`.
+
+The timeline is cut where the picture cuts, never on a clock: a **sequence** runs from one scene cut to the next (the first
+from frame 0, the last to the end), the sequences tile the version, and each gives one `video` row and one `audio` row on
+the same frames, beside the `frame` row of the picture at its cut. No length here is this file's own: a sequence is as
+short or as long as the picture makes it, and the two limits on a row of sound are the model's (`model.audio_min_samples`,
+`model.audio_max_samples`): sound longer than one context holds is written as the fewest equal parts that fit, each a row, and a
+sequence whose sound is shorter than the model takes has no `audio` row. A version without pictures counts its frames in
+samples of its sound, at the source's sample rate. How a video is sampled (`model.video_fps`, `model.video_max_frames`), the
+token budgets and how much one context holds (`model.context_tokens`) are read from the model and are defaults, not bounds:
+`build_title` takes others. The title row shows a few sequences spread over the title, the picture each opens on and the
+whole sound of as many of them as its context holds.
+
+Every stage is timed through `Telemetry`: wall / CPU time, peak VRAM, RSS, items/s, real-time factor. Media decoding (the
+audio track; the cuts and one frame per second of every sequence) runs in parallel (two ffmpeg processes).
 
     built = build_title(path, Embedder(), title="Big Buck Bunny", year=2008, ids={"imdb": "tt1254207"}, synopsis="...", tags=[...])
     write_ene(built, "title.ene")                    # one packet under policy `compact` (§4.4)
@@ -31,17 +44,14 @@ from .api import SectionSpec, VersionSpec, create, policy_of
 from .container import ZERO16
 from .telemetry import Telemetry
 
-PROFILE = "ene-1"
-WINDOW_S, STRIDE_S = 30, 15        # `audio.30s`, `video.30s` (role `window`)
-SPEECH_S = 5                       # `audio.5s` (role `speech`)
-CHAPTER_S = 150                    # `chapter` (fixed grid)
-FRAME_W = 448                      # every picture is resized by ffmpeg (bicubic) to this width before the model
-TOKENS = {"frame": 280, "title": 280, "window": 70, "chapter": 140}   # soft-token budgets per picture (§6.1, §7)
-WINDOW_FRAMES, CHAPTER_FRAMES = 30, 29                                 # frames at 1 fps handed to the model per window / chapter
-TITLE_FRAMES, TITLE_AUDIO = 6, 4                                       # key frames and 30 s audio segments in the title row
-BATCH = {"images": 16, "audio": 8, "video": 2, "text": 32}
-AUDIO_ONLY_FPS = (25, 1)           # the nominal rate a version without pictures declares (§2.3)
-SCENE_THRESHOLD = 0.3
+PROFILE = "ene-2"
+# The profile's own choices: defaults of `build_title`, each a parameter, each written into the file (`generator.cutting`,
+# `prep`). Everything else the pipeline needs to know it reads from the model (`ene.embed`).
+CUT_THRESHOLD = 0.3                # a cut: a frame whose ffmpeg scene score is above this. ffmpeg's documentation of `select` calls 0.3-0.5 a sane
+                                   # range; the low end, so that fewer real cuts are missed
+FRAME_WIDTH = None                 # the width pictures are decoded at; None: the size the token budgets carry (`model.px_per_token`), never above the source
+TITLE_SEQUENCES = 6                # the title row shows this many sequences, spread over the title: the picture each opens on, and its sound, whole
+BATCH = {"images": 16, "audio": 8, "video": 2, "text": 32}             # rows per call of the model: they bound memory and speed, not content (a batch shape moves a vector by less than the int8 storage error, §7)
 
 
 @dataclass
@@ -113,6 +123,24 @@ def frame_at(t: float, fps: Fraction) -> int:
     return int(round(t * fps))
 
 
+def sequences(cuts, duration: int) -> np.ndarray:
+    """The sequences of a version as frames `[f0, f1)`, int32 `[n, 2]`: from one cut to the next, the first from frame 0, the
+    last to `duration`. They tile the version: no gap, no overlap. `cuts`: the frame each cut lands on."""
+    edges = sorted({0, int(duration)} | {int(c) for c in cuts if 0 < c < duration})
+    return np.array(list(zip(edges[:-1], edges[1:])), np.int32).reshape(-1, 2)
+
+
+def parts(segments, max_frames: int) -> np.ndarray:
+    """Every segment longer than `max_frames` as the fewest equal parts that fit, the others as they are; int32 `[n, 2]`.
+    For the one thing a model cannot take whole: more sound than its context holds."""
+    out = []
+    for a, b in np.asarray(segments).reshape(-1, 2).tolist():
+        n = max(1, math.ceil((b - a) / max_frames))
+        edges = [a + round(k * (b - a) / n) for k in range(n + 1)]
+        out += [(x, y) for x, y in zip(edges[:-1], edges[1:]) if y > x]
+    return np.array(out, np.int32).reshape(-1, 2)
+
+
 def parse_srt(path: str) -> tuple[list[str], np.ndarray]:
     """SRT -> (texts, spans in seconds, float64[n, 2]). HTML tags removed; multi-line cues joined with a space."""
     txt = open(path, encoding="utf-8-sig", errors="replace").read()
@@ -153,10 +181,21 @@ def _unit(x: np.ndarray) -> np.ndarray:
 
 def build_title(path: str, model, title: str, year: int | None = None, ids: dict | None = None, synopsis: str = "", synopsis_lang: str = "eng",
                 tags: list[str] | None = None, people: list[str] | None = None, srt: dict[str, str] | None = None, kind: str = "movie",
-                full_hash: bool = True, log=print, tel: Telemetry | None = None, contributor: str | None = None) -> Built:
-    """Profile `ene-1` on one source file. `model`: an `ene.embed.Embedder` or anything with its interface; every section is
+                full_hash: bool = True, log=print, tel: Telemetry | None = None, contributor: str | None = None,
+                cut_threshold: float = CUT_THRESHOLD, frame_width: int | None = FRAME_WIDTH, tokens: dict | None = None,
+                video_fps: float | None = None, video_frames: int | None = None, title_sequences: int = TITLE_SEQUENCES) -> Built:
+    """Profile `ene-2` on one source file. `model`: an `ene.embed.Embedder` or anything with its interface; every section is
     written into `model.space_id`. `srt`: {lang: path}; `people`: one string per cast member or character
-    ("Michael Knight, played by David Hasselhoff")."""
+    ("Michael Knight, played by David Hasselhoff").
+
+    What the model is handed can be changed, and is written into the file: `tokens` ({"frame", "sequence", "title"}: the soft
+    tokens of a picture in each kind of row; default: the model's own budgets), `video_fps` and `video_frames` (how a sequence
+    is sampled for its `video` row; default: the model's own sampling), `frame_width`, `cut_threshold`, `title_sequences`."""
+    sr = model.sr
+    TOKENS = {"frame": model.image_tokens, "title": model.image_tokens, "sequence": model.video_tokens} | dict(tokens or {})
+    video_fps, video_frames = video_fps or model.video_fps, video_frames or model.video_max_frames
+    if video_frames * TOKENS["sequence"] > model.context_tokens:
+        raise ValueError(f"{video_frames} frames of {TOKENS['sequence']} tokens do not fit the model's context of {model.context_tokens} tokens")
     tel = tel or Telemetry(title)
     ids, tags, people, srt = dict(ids or {}), list(tags or []), list(people or []), dict(srt or {})
     with tel.stage("probe") as rec:
@@ -165,7 +204,12 @@ def build_title(path: str, model, title: str, year: int | None = None, ids: dict
     dur_s = src["duration_ms"] / 1000
     vid = src.get("video") or {}
     W, H = int(vid.get("width") or 0), int(vid.get("height") or 0)
-    fps = Fraction(vid["fps"]) if W and vid.get("fps") and Fraction(vid["fps"]) > 0 else Fraction(*AUDIO_ONLY_FPS)
+    if W and vid.get("fps") and Fraction(vid["fps"]) > 0:
+        fps = Fraction(vid["fps"])
+    else:                                               # no pictures: a frame is a sample of the sound (§2.3), halved only while an i32 cannot count them
+        fps = Fraction(next((a["sample_rate"] for a in src["audio"] if a.get("sample_rate")), sr))
+        while dur_s * fps >= 2**31 - 1:
+            fps /= 2
     axis_fps = (fps.numerator, fps.denominator)
     duration = int(vid["frames"]) if W and vid.get("frames") else math.ceil(dur_s * fps)
     log(f"[probe] {src['filename']}: {dur_s / 60:.1f} min, {W}x{H} @ {fps} ({duration} frames), {len(src['audio'])} audio, {len(src['subtitles'])} sub ({tel.stages[-1]['wall_s']:.1f}s)")
@@ -179,22 +223,22 @@ def build_title(path: str, model, title: str, year: int | None = None, ids: dict
     source_hash = seed[:16] if sha else ZERO16
 
     # the input fingerprints of this profile (§2.7, §6.1): what moves a vector by more than the storage error
-    fw, fh = media._scaled_size(W, H, FRAME_W) if W else (0, 0)
+    # a picture is decoded at the size its largest token budget carries (the model resizes every picture to budget x
+    # `px_per_token` pixels: fewer pixels than that and it enlarges them, more and they are thrown away), unless a width is given
+    fw, fh = (0, 0) if not W else media.scaled_size(W, H, frame_width) if frame_width else media.fitting_size(W, H, max(TOKENS.values()) * model.px_per_token)
     p_text = {"profile": PROFILE, "prompt": "title: {title} | text: "}
     p_image = {"profile": PROFILE, "tokens": TOKENS["frame"], "resize": ["ffmpeg", "bicubic", fw, fh], "source": [W, H, vid.get("codec")], "lossy": None}
-    p_video = dict(p_image, tokens=TOKENS["window"], frames=WINDOW_FRAMES, fps=1)
+    p_video = dict(p_image, tokens=TOKENS["sequence"], frames=video_frames, fps=video_fps)
+    p_audio = {"profile": PROFILE, "sample_rate": sr}    # the whole sound of the segment: nothing is cut, so no length moves the vector
 
-    def p_audio(seconds: float) -> dict:
-        return {"profile": PROFILE, "sample_rate": media.SR, "max_length": int(seconds * media.SR)}
-
-    p_chapter = dict(p_image, tokens=TOKENS["chapter"], frames=CHAPTER_FRAMES, fps=1) | {k: v for k, v in p_audio(CHAPTER_S).items() if k != "profile"}
+    cutting = {"unit": "sequence", "detector": "ffmpeg select scene", "threshold": cut_threshold}
 
     description = {
         "title": {"name": title, "year": year, "kind": kind, "ids": ids,
                   "languages": {"audio": [a["lang"] for a in src["audio"]], "subs": sorted(set(list(srt) + [s["lang"] for s in src["subtitles"]]))}},
         "versions": {version_id.hex(): {
             "source": src,
-            "generator": {"tool": "ene", "version": __version__, "profile": PROFILE, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "generator": {"tool": "ene", "version": __version__, "profile": PROFILE, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cutting": cutting,
                           **({"contributor": contributor} if contributor else {}), "compute": model.compute() | {"batch_size": BATCH}},
             "alignment": {"method": "reference"}}},
         "spaces": {model.space_id: model.space()},
@@ -213,42 +257,44 @@ def build_title(path: str, model, title: str, year: int | None = None, ids: dict
             sec_desc[f"{version_id.hex()}/{s.id}"] = more
         return s
 
-    # --- media (three ffmpeg processes in parallel) ---------------------------------------------------------------------
+    # --- media (two ffmpeg processes in parallel) -----------------------------------------------------------------------
     def dec_audio():
         with tel.stage("decode_audio", media_s=round(dur_s, 1)) as rec:
-            a = media.audio_f32(path) if src["audio"] else np.zeros(0, np.float32)
+            a = media.audio_f32(path, sr) if src["audio"] else np.zeros(0, np.float32)
             rec["samples"] = int(len(a)); rec["mib"] = round(a.nbytes / 2**20, 1)
             return a
 
     def dec_frames():
-        with tel.stage("decode_frames", media_s=round(dur_s, 1)) as rec:
-            f = media.frames_at_fps(path, W, H, fps=1.0, target_w=FRAME_W) if W else []
-            rec["items"] = len(f); rec["frame_px"] = list(f[0].image.size) if f else None
+        with tel.stage("decode_frames", media_s=round(dur_s, 1), threshold=cut_threshold) as rec:
+            f = media.sequence_frames(path, (fw, fh), threshold=cut_threshold, every_s=1 / video_fps) if W else []
+            rec["items"] = len(f); rec["scene_cuts"] = sum(x.cut for x in f); rec["frame_px"] = list(f[0].image.size) if f else None
             rec["mib"] = round(sum(im.image.size[0] * im.image.size[1] * 3 for im in f) / 2**20, 1)
             return f
 
-    def dec_scenes():
-        with tel.stage("scene_detect", media_s=round(dur_s, 1), threshold=SCENE_THRESHOLD) as rec:
-            s = media.scene_frames(path, W, H, threshold=SCENE_THRESHOLD, target_w=FRAME_W) if W else []
-            rec["items"] = len(s)
-            return s
-
     with tel.stage("decode_media", media_s=round(dur_s, 1)) as rec:
-        with ThreadPoolExecutor(3, thread_name_prefix="ffmpeg") as ex:
-            fa, ff, fs = ex.submit(dec_audio), ex.submit(dec_frames), ex.submit(dec_scenes)
-            audio, frames1, scenes = fa.result(), ff.result(), fs.result()
-        if W and not scenes and frames1:
-            scenes = [frames1[0]]
-        rec["audio_s"] = round(len(audio) / media.SR, 1); rec["frames_1fps"] = len(frames1); rec["scene_cuts"] = len(scenes)
-    log(f"[media] audio {len(audio) / media.SR:.0f}s, {len(frames1)} frames @1fps, {len(scenes)} scene cuts ({tel.stages[-1]['wall_s']:.1f}s, in parallel)")
-
-    def frames_in(s: float, e: float) -> list:
-        return [f.image for f in frames1 if s <= f.t < e]
+        with ThreadPoolExecutor(2, thread_name_prefix="ffmpeg") as ex:
+            fa, ff = ex.submit(dec_audio), ex.submit(dec_frames)
+            audio, frames = fa.result(), ff.result()
+        at = np.array([min(frame_at(f.t, fps), max(duration - 1, 0)) for f in frames], np.int64)      # the version frame each decoded frame is
+        cuts = [f for f in frames if f.cut]
+        seq = sequences([frame_at(f.t, fps) for f in cuts], duration)
+        heard = parts(seq, math.floor(model.audio_max_samples / sr * fps))                 # the segments of the `audio` rows: the sequences, unless one has more sound than a context holds
+        rec["audio_s"] = round(len(audio) / sr, 1); rec["frames"] = len(frames); rec["scene_cuts"] = len(cuts); rec["sequences"] = len(seq)
+    seq_s = (seq[:, 1] - seq[:, 0]) / float(fps)
+    if len(seq):
+        tel.meta["sequences"] = {"count": len(seq), "cuts": len(cuts), "min_s": round(float(seq_s.min()), 2), "median_s": round(float(np.median(seq_s)), 2),
+                                 "p90_s": round(float(np.percentile(seq_s, 90)), 2), "max_s": round(float(seq_s.max()), 2), "split": int(len(heard) - len(seq))}
+    log(f"[media] audio {len(audio) / sr:.0f}s, {len(frames)} frames, {len(cuts)} scene cuts, {len(seq)} sequences"
+        + (f" ({seq_s.min():.1f} / {np.median(seq_s):.1f} / {seq_s.max():.1f} s min / median / max)" if len(seq) else "") + f" ({tel.stages[-1]['wall_s']:.1f}s, in parallel)")
 
     def spans(windows_s) -> np.ndarray:
         return np.array([span_frames(a, b, fps, duration) for a, b in windows_s], np.int32).reshape(-1, 2)
 
+    def samples(f: int) -> int:
+        return min(int(round(f / fps * sr)), len(audio))
+
     # --- timeline part ---------------------------------------------------------------------------------------------------
+    scenes = cuts or frames[:1]                                                # no cut found: the picture the title opens on
     if scenes:
         with tel.stage("frame", items=len(scenes), batch=BATCH["images"], tokens_per_item=TOKENS["frame"]) as rec:
             v = model.images([f.image for f in scenes], max_soft_tokens=TOKENS["frame"], batch_size=BATCH["images"])
@@ -257,12 +303,15 @@ def build_title(path: str, model, title: str, year: int | None = None, ids: dict
         add(Sec("frame", "frame", "image", v[keep], np.stack([n[keep], n[keep] + 1], 1), prep=p_image))
         log(f"[frame] {int(keep.sum())} frames ({rec['wall_s']:.1f}s, {rec['ms_per_item']:.0f} ms/frame)")
     if len(audio):
-        for sid, role, win, stride in (("audio.5s", "speech", SPEECH_S, SPEECH_S), ("audio.30s", "window", WINDOW_S, STRIDE_S)):
-            ws = media.windows(len(audio), win, stride)
-            with tel.stage(sid, items=len(ws), media_s=round(sum(e - s for s, e in ws) / media.SR, 1), batch=BATCH["audio"], tokens_per_item=win * 25) as rec:
-                v = model.audio([audio[s:e] for s, e in ws], batch_size=BATCH["audio"])
-            add(Sec(sid, role, "audio", v, spans([(s / media.SR, e / media.SR) for s, e in ws]), prep=p_audio(win)))
-            log(f"[{sid}] {len(ws)} windows ({rec['wall_s']:.1f}s, {rec['realtime_factor']}x real time)")
+        clips = [audio[samples(a):samples(b)] for a, b in heard]
+        keep = [i for i, c in enumerate(clips) if len(c) >= model.audio_min_samples]    # the track can end before the picture
+        if keep:
+            clips = [clips[i] for i in keep]
+            media_s = round(sum(len(c) for c in clips) / sr, 1)
+            with tel.stage("audio", items=len(clips), media_s=media_s, batch=BATCH["audio"], tokens=int(media_s * 25)) as rec:
+                v = model.audio(clips, batch_size=BATCH["audio"])
+            add(Sec("audio", "sequence", "audio", v, heard[keep], prep=p_audio))
+            log(f"[audio] {len(clips)} rows ({rec['wall_s']:.1f}s, {rec['realtime_factor']}x real time)")
     for lang, srt_path in srt.items():
         texts, times = parse_srt(srt_path)
         if not texts:
@@ -271,45 +320,43 @@ def build_title(path: str, model, title: str, year: int | None = None, ids: dict
             v = model.documents(texts, title)
         add(Sec(f"cue.{lang}", "cue", "text", v, spans(times.tolist()), texts, lang=lang, prep=p_text), origin="external")
         log(f"[cue.{lang}] {len(texts)} cues ({rec['wall_s']:.1f}s)")
-    if frames1:
-        ws = [(s, min(s + WINDOW_S, dur_s)) for s in np.arange(0, max(dur_s - STRIDE_S, 1e-9), STRIDE_S).tolist()]
-        clips = [frames_in(s, e) for s, e in ws]
+    if frames:
+        clips = [media.pick_uniform([frames[i].image for i in range(*np.searchsorted(at, (a, b)))], video_frames) for a, b in seq]
         keep = [i for i, c in enumerate(clips) if c]
-        ws, clips = [ws[i] for i in keep], [clips[i] for i in keep]
-        media_s = round(sum(e - s for s, e in ws), 1)
-        with tel.stage("video.30s", items=len(ws), media_s=media_s, frames=sum(len(c) for c in clips), batch=BATCH["video"], tokens_per_item=WINDOW_FRAMES * TOKENS["window"]) as rec:
-            v = model.video(clips, max_soft_tokens=TOKENS["window"], max_frames=WINDOW_FRAMES, batch_size=BATCH["video"])
-        add(Sec("video.30s", "window", "video", v, spans(ws), prep=p_video))
-        log(f"[video.30s] {len(ws)} windows ({rec['wall_s']:.1f}s, {rec['realtime_factor']}x real time)")
-    if frames1 or len(audio):
-        chap = [(s, min(s + CHAPTER_S, dur_s)) for s in np.arange(0, dur_s, CHAPTER_S).tolist()]
-        with tel.stage("chapter", items=len(chap), media_s=round(dur_s, 1), batch=1, tokens_per_item=CHAPTER_FRAMES * TOKENS["chapter"] + CHAPTER_S * 25) as rec:
-            vv = []
-            for s, e in chap:
-                fr = media.pick_uniform(frames_in(s, e), CHAPTER_FRAMES) if frames1 else []
-                a = [audio[int(s * media.SR):int(e * media.SR)]] if len(audio) else None
-                text = ("<|video|> " if fr else "") + ("<|audio|>" if a else "")
-                vv.append(model.interleaved(text.strip(), audio=a, video=fr or None, video_tokens=TOKENS["chapter"], max_frames=CHAPTER_FRAMES))
-        add(Sec("chapter", "chapter", "mixed", np.concatenate(vv), spans(chap), prep=p_chapter))
-        log(f"[chapter] {len(chap)} chapters ({rec['wall_s']:.1f}s)")
+        if keep:
+            clips = [clips[i] for i in keep]
+            media_s, n_frames = round(float(seq_s[keep].sum()), 1), sum(len(c) for c in clips)
+            with tel.stage("video", items=len(clips), media_s=media_s, frames=n_frames, batch=BATCH["video"], tokens=n_frames * TOKENS["sequence"]) as rec:
+                v = model.video(clips, max_soft_tokens=TOKENS["sequence"], max_frames=video_frames, batch_size=BATCH["video"])
+            add(Sec("video", "sequence", "video", v, seq[keep], prep=p_video))
+            log(f"[video] {len(clips)} sequences, {n_frames} frames ({rec['wall_s']:.1f}s, {rec['realtime_factor']}x real time)")
 
     # --- title part ------------------------------------------------------------------------------------------------------
     with tel.stage("title", items=1 + bool(synopsis) + len(tags) + len(people)) as rec:
-        kf = media.pick_uniform(scenes, TITLE_FRAMES) if scenes else []
-        seg = []
-        if len(audio):
-            for s, _ in media.pick_uniform(media.windows(len(audio), WINDOW_S, WINDOW_S), TITLE_AUDIO):
-                seg.append(audio[s:s + WINDOW_S * media.SR])
+        shown = media.pick_uniform(list(range(len(seq))), title_sequences)      # sequences spread over the title
+        first = np.searchsorted(at, seq[shown, 0]) if len(frames) and shown else []
+        kf = [frames[i].image for i in first if i < len(frames)]                # the picture each of them opens on
         desc = f"title: {title} | text: {synopsis}".strip()
         if tags:
             desc += " Tags: " + ", ".join(tags) + "."
-        text = desc + " " + " ".join(["<|image|>"] * len(kf)) + " " + " ".join(["<|audio|>"] * len(seg))
-        v0 = model.interleaved(text.strip(), images=[f.image for f in kf] or None, audio=seg or None, image_tokens=TOKENS["title"])
+
+        def context(sounds: list) -> str:
+            return (desc + " " + " ".join(["<|image|>"] * len(kf)) + " " + " ".join(["<|audio|>"] * len(sounds))).strip()
+
+        sound = {i: audio[samples(seq[i, 0]):samples(seq[i, 1])] for i in shown} if len(audio) else {}
+        heard_whole = []                                                         # their sound, each whole or not at all: as many as the context holds, the shorter first
+        for i in sorted((i for i in sound if len(sound[i]) >= model.audio_min_samples), key=lambda i: len(sound[i])):
+            seg = [sound[j] for j in sorted(heard_whole + [i])]
+            if model.tokens(context(seg), images=kf or None, audio=seg, image_tokens=TOKENS["title"]) > model.context_tokens:
+                break
+            heard_whole.append(i)
+        seg = [sound[i] for i in sorted(heard_whole)]                            # in the order of the title
+        v0 = model.interleaved(context(seg), images=kf or None, audio=seg or None, image_tokens=TOKENS["title"])
         p_title = dict(p_text)
         if kf:
             p_title |= {k: v for k, v in p_image.items() if k != "profile"} | {"images": len(kf), "tokens": TOKENS["title"]}
         if seg:
-            p_title |= {k: v for k, v in p_audio(WINDOW_S).items() if k != "profile"} | {"audio_segments": len(seg)}
+            p_title |= {"sample_rate": sr, "audio_segments": len(seg)}     # whole sequences: nothing is cut to a length
         add(Sec("title", "title", "mixed", v0, texts=[title], prep=p_title))
         if synopsis:
             add(Sec("synopsis", "synopsis", "text", model.documents([synopsis], title), texts=[synopsis], lang=synopsis_lang, prep=p_text))

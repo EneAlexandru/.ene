@@ -3,8 +3,8 @@
 **A small file next to every video that knows what is seen, heard and said in it.**
 
 `.ene` is a container for the embedding vectors of a video title: its name, synopses, tags and people, and
-every segment of its timeline (a frame, a subtitle cue, a scene, a window of sound) as vectors in one shared
-space, with the provenance of every row. A two-hour film becomes about two megabytes that can be copied,
+every segment of its timeline (a frame, a subtitle cue, a sequence between two cuts and its sound) as vectors in one shared
+space, with the provenance of every row. A two-hour film becomes one or two megabytes that can be copied,
 shared, extended by other people and loaded into a search space as fast as bytes can be read, without
 touching the video again.
 
@@ -114,11 +114,11 @@ file   = one or more packets end to end, grouped by title_id on read
 | part | rows | time | example roles |
 |---|---|---|---|
 | **title** | what identifies the production | none | `title`, `synopsis` (per language), `tag`, `person` (cast and characters as text), `summary` (k representatives of a timeline section) |
-| **timeline** | what happens on a segment of frames | `[f0, f1)` in the version's frames, any length, overlapping and nesting freely | `cue` (a subtitle line), `frame` (one picture), `chapter`, `window`, `speech`, `scene`, anything a pipeline defines |
+| **timeline** | what happens on a segment of frames | `[f0, f1)` in the version's frames, any length, overlapping and nesting freely | `cue` (a subtitle line), `frame` (one picture), `sequence` (from one scene cut to the next), `scene`, `chapter`, anything a pipeline defines |
 
 One vector space per key (`space / quant / dim`): every vector of a key comes from one model, so a text query
 compares directly with a frame, a sound or a sequence, and rows written by different people at different
-times stack into one matrix. The reference profile `ene-1` embeds with EmbeddingGemma 2 today (`google/embeddinggemma-2`,
+times stack into one matrix. The reference profile `ene-2` embeds with EmbeddingGemma 2 today (`google/embeddinggemma-2`,
 768-d, Matryoshka 768/512/256/128, text + image + video + audio in one context); nothing in the format, the API or the GUI
 assumes it: any other model is another space id, another key.
 
@@ -130,11 +130,17 @@ Storage is the writer's choice per section, and every reader understands every c
 | `fast` | no codec; every section a row range of one shared raw block; fp32 rows below 1 024 rows per packet, int8 above | servers: one matrix product on the file bytes, or one parallel cast and one product |
 | `lossless` | fp32 + zstd | archival, benchmarks |
 
-The reference pipeline (profile `ene-1`, SPEC §6.1) writes, per title: the title row, a synopsis per
-language, the tags, the people, one summary per timeline section, and a timeline of 150-second chapters,
-30-second audio and video windows (15-second stride), one frame per scene cut, 5-second audio rows and the
-subtitle cues per language. Nothing of that is part of the format: another pipeline may write one vector
-per frame, scene-level rows from a shot detector, or only a cast list.
+The reference pipeline (profile `ene-2`, SPEC §6.1) cuts the timeline where the picture cuts, never on a clock: a
+*sequence* runs from one scene cut to the next, and the sequences tile the title. It writes, per title: the title row, a
+synopsis per language, the tags, the people, one summary per timeline section, and on the timeline one video row and one
+audio row per sequence, the picture at each cut and the subtitle cues per language. No length in it is the pipeline's
+own: a sequence is as short or as long as the picture makes it, and only sound that one context of the model cannot hold
+is written as equal parts. Nothing is fixed that does not have to be: what the pipeline needs to know about the model (its
+context, the least and the most sound it takes, how it samples a video, the size of picture it uses) it reads from the
+model, and its own choices (the cut threshold, what a row hands the model) are parameters of `ene build`, written into the
+file; SPEC §6.1 lists each bound with who sets it and why. How a vector is obtained is the pipeline's affair; a row is worth what it reflects, and
+`prep` says how it was made. Nothing of that is part of the format: another pipeline may write one vector per frame,
+chapter rows, or only a cast list.
 
 Full definition, byte offsets, ingestion rules, the measured properties of the model and the open questions:
 [`SPEC-ene.md`](SPEC-ene.md).
@@ -239,28 +245,31 @@ SPEC §8.
 
 | indicator | measured |
 |---|---|
-| file size | 12.8–19.7 KB per minute of video under `compact`; a two-hour film 1.5–2.4 MB, 960–1 325× below the source; 96–98.5 % of the bytes are vectors |
-| fidelity | int8 + `ene-xdelta`: 468–538 B per row (5.7–6.6× over fp32), recall@10 against fp32 0.957–0.970 (0.968–0.986 within ±1 row), cosine error 0.0008–0.0009; int8 + `ene-delta` on the same rows 429–516 B |
-| what lost | JSON + zlib as large as raw fp32; RLE twice raw int8; brotli / lzma / lz4 no smaller than zstd and 2–30× slower to decode; Matryoshka truncation at write time saves 40 % of bytes but its error at 256-d (0.013–0.018) equals the gap between stored neighbours (0.010–0.020), so it permutes results and is applied at read time only |
-| build | 10.5–11.2× faster than real time at 720p/1080p (5.4–5.7 s of compute per minute of film), 15× at 360p; video decoding and frame preprocessing on the CPU are the bound |
-| loading | a 65-minute title (1 879 rows) is ready for its first scores on every row 2.9 ms after `open` under `compact` and 0.74 ms under `fast`, a 10-minute one (356 rows) in 1.0 ms and 0.42 ms, in a warm process; the title part alone in 0.4 ms |
+| file size | 5.6–21.1 KB per minute of video under `compact`, by how often the picture cuts; a two-hour film 0.7–2.5 MB, 1 070–2 576× below the source; 96.8–98.3 % of the bytes are vectors |
+| fidelity | int8 + `ene-xdelta`: 488–553 B per row (5.6–6.3× over fp32), recall@10 against fp32 0.952–0.979 (0.963–0.982 within ±1 row), cosine error 0.0008–0.0009; int8 + `ene-delta` on the same rows 459–532 B, int8 + zstd 512–564 B: sequences are cut where the content changes, so neighbouring rows are unlike and the delta step gains little (SPEC §8.1) |
+| what lost | JSON + zlib as large as raw fp32; RLE twice raw int8; brotli / lzma / lz4 no smaller than zstd and 2–30× slower to decode; Matryoshka truncation at write time saves 40 % of bytes but its error at 256-d (0.012–0.024) equals the gap between stored neighbours (0.006–0.026), so it permutes results and is applied at read time only |
+| build | 9.8–14.5× faster than real time at 720p/1080p (4.1–6.1 s of compute per minute of film), 20.8× at 360p; video decoding (at the picture size the model uses, never above the source) and frame preprocessing on the CPU are the bound |
+| loading | a 65-minute title (1 670 rows) is ready for its first scores on every row 2.6 ms after `open` under `compact` and 1.2 ms under `fast`, a 10-minute one (392 rows) in 1.1 ms and 0.26 ms, in a warm process; the title part alone in 0.4 ms |
 | against a bound | with finish lines stated before measuring: within 3× of a hardware bound built from measured machine constants (`fast` 1.37–1.58×, `compact` 1.88–2.11×, the library index 1.10–1.21×) in three consecutive runs; measured on the layout that preceded 1.0 with the same reader kernels (SPEC §8.2) |
 | against other containers | `fast` loads the same vectors faster than `.npy`, `.npz`, `safetensors`, `pickle` and `torch.save` in both their int8 and fp32 forms, and `compact` faster than every compressed one, on every title in three runs and in 40 of 40 fresh processes |
 | a library | *which title?* over 1 000 films through the stacked title parts (17 750 rows, 55 MB): one memory map and one matrix product, 1.7 ms warm, 0.26 ms to open |
 | the same frame, other pipelines | compute path (batch, bf16/fp32, GPU/CPU): 1 − cos 2·10⁻⁵–7·10⁻⁵, the order of the int8 storage error; preprocessing (token budget, resize path, source rendering, JPEG): 10⁻³–4·10⁻², up to the distance of a frame one second away; hence what goes into the fingerprint and what does not |
-| what the modalities say | a mixed audio+video window is the video window (cos 0.93–0.996), so the timeline is written per modality; sound and picture of the same moment do not match each other (chance level), so the best answer is the best moment from each modality; a chapter row is the centroid of mixed windows (recall@1 0.94–1.0) and nearer to the centroid of its own video windows than to any other chapter's in 42–100 % of the chapters |
-| text queries | the cosine is high even for unrelated pairs (0.6–0.75): ranks and z-scores matter, not thresholds; speech is found directly through audio rows (z-score 3.3–3.8 on documentaries); the same query in two languages finds the same moment in 17–70 % of cases, so query in both and fuse |
+| what the modalities say | a row with sound and picture in one context is the video row (cos 0.93–0.996), so the timeline is written per modality; the sound and the picture of the same sequence do not match each other (chance level), so the best answer is the best moment from each modality; the picture at a cut is close to the video row of the sequence it opens (cos 0.90–0.92) and is not that row: a moment, and what happens after it |
+| text queries | the cosine is high even for unrelated pairs (0.6–0.75): ranks and z-scores matter, not thresholds; speech is found directly through audio rows (the best row 2.6–2.9 standard deviations above the mean of its section); the same query in two languages finds the same row in 0–58 % of cases, so query in both and fuse |
 
 ## 9. Status
 
 Every module reads and writes the 1.0 layout. `ene/container.py` and `ene/api.py` implement the specification
-(`tests/test_container.py`, `tests/test_api.py`); `ene/build.py` writes profile `ene-1` (`tests/test_build.py` runs the
-whole pipeline on a synthetic video with a stub in place of the model); `ene/index.py` persists the local space of
+(`tests/test_container.py`, `tests/test_api.py`); `ene/build.py` writes profile `ene-2` (`tests/test_build.py` runs the
+whole pipeline on a synthetic video with three cuts and on a file without pictures, with a stub in place of the model); `ene/index.py` persists the local space of
 SPEC §5.4 as a packet of the same layout (`tests/test_index.py`); the GUI, the CLI, the benchmark and the telemetry sit on
 `ene/api.py`. The included `Big Buck Bunny.ene` and its fp32 master were written by this pipeline, and `bench/bbb.*` and
-`bench/telemetry.md` by this telemetry run. The write-ups `bench/conclusions.md`, `bench/loading.md` and `bench/frames.md`
-describe the measurement campaign on the four titles; the pipeline measured there wrote the same rows as `ene-1` plus a
-mixed audio+video window, dropped since (SPEC §6.1). Open questions are listed in SPEC §10.
+`bench/telemetry.md` by this telemetry run; they record `ene 1.0.0` as what wrote them, the number this code carried
+when they were produced, before it was released as 2.0.0. The write-ups `bench/conclusions.md`, `bench/loading.md` and `bench/frames.md`
+describe measurement campaigns on the same four titles cut on a clock (30 s and 5 s windows, 150 s chapters): what they say
+about quantization, loading and the stability of a frame's vector does not depend on how the timeline is cut; the gain of
+the delta codecs does (SPEC §8.1), and their row counts and per-section figures are those of that cutting. Open questions
+are listed in SPEC §10.
 
 ## 10. Repository layout
 
@@ -273,20 +282,24 @@ ene/                      reference implementation
   container.py            packets, tables, blocks, trailer, overlay resolution, compaction, the fingerprint hash
   api.py                  public API: open / create / overlay / compact / rewrite, EneFile, Title, Section, Space, Library
   quant.py                Matryoshka, quantization (fp32/fp16/int8/bin), codecs (zstd, ene-delta, ene-xdelta, ...)
-  probe.py, media.py      ffprobe + hashes; audio / frame / scene-cut decoding (ffmpeg)
-  embed.py                the model of profile ene-1, the one module that names it: text, image, audio, video, interleaved
-  build.py                profile ene-1 (SPEC §6.1): video -> fp32 master -> .ene
+  probe.py, media.py      ffprobe + hashes; the audio track, the scene cuts and the frames of every sequence (ffmpeg)
+  embed.py                the model of profile ene-2, the one module that names it: text, image, audio, video, interleaved
+  build.py                profile ene-2 (SPEC §6.1): video -> sequences -> fp32 master -> .ene
   index.py                the persisted local space (SPEC §5.4): the title-part rows of many files stacked, fp32, memory-mapped
   bench.py                dim x quantization x codec grid, recall against fp32
   telemetry.py, analysis.py, report.py   timed stages, analyses, aggregated report
   serve.py, webui/        local web GUI (FastAPI + static page)
   cli.py                  python -m ene probe|build|rewrite|edit|overlay|compact|inspect|search|index|bench|telemetry|serve
 tests/                    uv run pytest tests: container, API, build pipeline, index, GUI, telemetry, quantization
+eneview/                  a viewer / explorer for .ene files and the films they describe: rows on a timeline, the picture and
+                          the sound of every row, the rows of a space in 3D, files compared (eneview/README.md);
+                          uv run python -m eneview <folders and files>, uv run pytest eneview/tests
+eneview.bat               starts the viewer on Windows
 bench/                    manifest (titles.json), queries, Big Buck Bunny results, conclusions.md, loading.md, frames.md, telemetry.md
 samples/Big Buck Bunny/
   fetch_video.py                         downloads the source video (263 MiB) from Blender's server and checks its sha256
   bbb_sunflower_1080p_30fps_normal.mp4   the source video, not in git (written by fetch_video.py)
-  Big Buck Bunny.ene                     written by `ene build` (profile ene-1, policy compact)
+  Big Buck Bunny.ene                     written by `ene build` (profile ene-2, policy compact)
   Big Buck Bunny.master.npz              its fp32 rows, segments, texts, fingerprints and build telemetry (for benchmarks)
   synopsis.txt                           the synopsis used for the title part
 ```

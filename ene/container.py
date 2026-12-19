@@ -8,7 +8,7 @@ Writing one packet (one title, any number of versions and sections):
     w = PacketWriter(title_id, axis_fps=(30, 1))
     v = w.add_version(version_id, source_hash=sha16, fps=(30, 1), duration=19036, flags=V_REFERENCE | V_TIMELINE)
     w.add_section("synopsis", v, space="eg2-768", modality="text", role="synopsis", lang="eng",
-                  vectors=x, quant="fp16", codec="zstd", texts=[synopsis], prep={"profile": "ene-1", "prompt": "title: {title} | text: "})
+                  vectors=x, quant="fp16", codec="zstd", texts=[synopsis], prep={"profile": "ene-2", "prompt": "title: {title} | text: "})
     w.add_section("frame", v, space="eg2-768", modality="image", role="frame", vectors=f, quant="int8", codec="ene-xdelta",
                   times=frames, prep={...})                       # a `times` column makes a timeline section
     w.set_description({...})                                       # optional JSON, always the last block

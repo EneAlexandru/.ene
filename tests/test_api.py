@@ -27,9 +27,9 @@ V_A, V_B, V_C = (hashlib.sha256(s).digest()[:16] for s in (b"source-a", b"source
 SPACE = "eg2-768"                                    # the example space of SPEC §2.7; every section names it
 KEY = (SPACE, "int8", 768)
 KEY16 = (SPACE, "fp16", 768)                     # what `compact` writes below 32 rows
-PREP_IMG = {"profile": "ene-1", "tokens": 280, "resize": ["ffmpeg", "bicubic", 448, 252], "source": [1920, 1080, "h264"], "lossy": None}
+PREP_IMG = {"profile": "ene-2", "tokens": 280, "resize": ["ffmpeg", "bicubic", 1070, 602], "source": [1920, 1080, "h264"], "lossy": None}
 PREP_IMG140 = dict(PREP_IMG, tokens=140)
-PREP_TXT = {"profile": "ene-1", "prompt": "title: {title} | text: "}
+PREP_TXT = {"profile": "ene-2", "prompt": "title: {title} | text: "}
 
 
 def unit(n, d=768):

@@ -40,16 +40,16 @@ def test_record_layout():
 def test_canonical_json_and_prep_hash():
     obj = {"b": 1, "a": [1.0, 0.5, 1e-7, 0.000001, 1e21, 123.456, 1.5e22, -0.0, True, None, "ș\n\"x\""], "é": {"z": 30, "y": 30.0}}
     assert C.canonical_json(obj) == '{"a":[1,0.5,1e-7,0.000001,1e+21,123.456,1.5e+22,0,true,null,"ș\\n\\"x\\""],"b":1,"é":{"y":30,"z":30}}'.encode("utf-8")
-    h = C.prep_hash({"profile": "ene-1", "tokens": 280})
-    assert h == int.from_bytes(hashlib.sha256(b'{"profile":"ene-1","tokens":280}').digest()[:8], "little") and h != 0
-    assert C.prep_hash({"tokens": 280, "profile": "ene-1"}) == h            # key order does not matter
-    assert C.prep_hash({"tokens": 280.0, "profile": "ene-1"}) == h          # 280.0 and 280 are one number
-    assert C.prep_hash(None) == 0 and C.prep_hash(h) == h and C.prep_hash(b'{"profile":"ene-1","tokens":280}') == h
+    h = C.prep_hash({"profile": "ene-2", "tokens": 280})
+    assert h == int.from_bytes(hashlib.sha256(b'{"profile":"ene-2","tokens":280}').digest()[:8], "little") and h != 0
+    assert C.prep_hash({"tokens": 280, "profile": "ene-2"}) == h            # key order does not matter
+    assert C.prep_hash({"tokens": 280.0, "profile": "ene-2"}) == h          # 280.0 and 280 are one number
+    assert C.prep_hash(None) == 0 and C.prep_hash(h) == h and C.prep_hash(b'{"profile":"ene-2","tokens":280}') == h
     assert C.prep_hash({"a": 1}) != C.prep_hash({"a": 2})
 
 
-PREP_IMG = {"profile": "ene-1", "tokens": 280, "resize": ["ffmpeg", "bicubic", 448, 252], "source": [1920, 1080, "h264"], "lossy": None}
-PREP_TXT = {"profile": "ene-1", "prompt": "title: {title} | text: "}
+PREP_IMG = {"profile": "ene-2", "tokens": 280, "resize": ["ffmpeg", "bicubic", 1070, 602], "source": [1920, 1080, "h264"], "lossy": None}
+PREP_TXT = {"profile": "ene-2", "prompt": "title: {title} | text: "}
 
 
 def write_title(path):

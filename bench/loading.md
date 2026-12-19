@@ -5,9 +5,10 @@ in the OS cache). Importing `ene` costs ~80 ms once per process, of which numpy 
 (`bounds4_run1..3.json`, `external4_run1..3.json`, `robust.json`, `floor.json`) are kept outside the repository. API paths: `ene.open`,
 `EneFile.load`, `EneFile.search`, `Section.scores`, `ene.index`. Policies: `fast` (raw shared block), `compact` (int8 + `ene-xdelta` on
 the large sections, fp16 + zstd on the small ones; the default), `compact` with `ene-delta` (the subtraction delta), `zstd` (int8 + zstd,
-no delta). Section names are those of profile `ene-1` (`conclusions.md`); the title part is the rows without time (the title row,
-the tags, the summaries). The loading figures are re-measured on the files `ene-1` writes under the 1.0 layout in SPEC §8.2;
-the bound and the container comparison below were not rebuilt there.
+no delta). Section names are those of the pipeline measured, which cut the timeline on a clock (`conclusions.md`); the title part
+is the rows without time (the title row, the tags, the summaries). The loading figures were re-measured on files of the 1.0 layout
+in SPEC §8.2 on the files of profile `ene-2` (sequences: 392–1 670 rows in 9 sections); the bound and the container comparison below
+were not rebuilt there.
 
 **What "best loading time" means here, stated before the final measurements and not relaxed afterwards.** Two finish lines, both on the
 same code (blob ids recorded in every result file), each in three consecutive runs: (1) the time from a file on disk to the first

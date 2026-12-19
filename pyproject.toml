@@ -1,6 +1,6 @@
 [project]
 name = "ene"
-version = "1.0.0"
+version = "2.0.0"
 description = "A container for the embedding vectors of a video title: format specification 1.0 and reference implementation"
 readme = "README.md"
 license = "Apache-2.0"

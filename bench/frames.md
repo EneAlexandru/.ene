@@ -58,7 +58,7 @@ Rankings among close frames are fragile by nature: the query margin top-1 − to
 Consequences for the format and the profile:
 
 - the key `space / quant / dim` guarantees **comparability**, not equivalence: two rows of the same segment under the same key may differ by up to 0.14 in cosine depending on preprocessing;
-- the description of a section must carry the **preprocessing fingerprint**: source resolution and codec, resize width and filter, soft-token budget. Profile `ene-1` fixes them (ffmpeg bicubic to 448 px wide, 280 tokens); rows whose fingerprints agree are regime 1 and deduplicable, otherwise they are variants;
+- the description of a section must carry the **preprocessing fingerprint**: source resolution and codec, resize width and filter, soft-token budget. Profile `ene-2` fixes them (ffmpeg bicubic to 448 px wide, 280 tokens); rows whose fingerprints agree are regime 1 and deduplicable, otherwise they are variants;
 - the **token budget is the largest single factor** (70 vs 280 tokens: cos down to 0.86): it is part of the identity of a row's information and is stored per section;
 - the model's own L2 normalization runs in bf16 and leaves norms in [0.998, 1.004]: writers renormalize in fp32 before quantization (`ene build` does) and readers must not take unit norm from the model for granted;
 - for contributors who want their rows to be *copies* of a reference pipeline, the cheap requirement is: same source rendering or a ≥ 720p re-encode, the same resize path, the same budget; GPU, precision and batch size do not matter.
@@ -155,7 +155,7 @@ The format stays model-agnostic: what it took from this measurement is one gener
 2. §5.2: rows of the same key, version, part, modality, role, lang and `prep`, on the same segment (timeline
    part) or text (title part), are duplicates and the local space keeps one (higher `rev`, later file on a
    tie); anything else is a variant and is kept.
-3. §6.1: profile `ene-1` puts into `prep` the prompt, the soft-token budget, the resize path (`ffmpeg`,
+3. §6.1: profile `ene-2` puts into `prep` the prompt, the soft-token budget, the resize path (`ffmpeg`,
    `bicubic`, 448 px), the source rendering, the lossy intermediate (none), frames/fps for video, sample
    rate/max_length for audio; it leaves out device, compute dtype and batch size (`generator.compute`).
 4. §7, §8.4: the determinism by batch shape and the fp32 renormalization are recorded as properties of

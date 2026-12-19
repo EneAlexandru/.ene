@@ -43,7 +43,6 @@ VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".mpg", ".mpeg", "
 SKIP_DIRS = {".venv", ".git", "__pycache__", "node_modules", ".cache"}
 MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".avi": "video/x-msvideo"}
 STATIC = Path(__file__).parent / "webui"
-MAX_QUERY_AUDIO_S = 300
 
 
 def _ms(frames, fps: tuple[int, int]) -> np.ndarray | None:
@@ -298,7 +297,7 @@ class Model:
                 f.write(audio)
                 tmp = f.name
             try:
-                clip = media.audio_f32(tmp)[: MAX_QUERY_AUDIO_S * media.SR]
+                clip = media.audio_f32(tmp, m.sr)[: m.audio_max_samples]      # what one context of the model holds
             finally:
                 os.unlink(tmp)
         kind = "+".join(k for k, v in (("text", text), ("image", img), ("audio", clip is not None)) if v)

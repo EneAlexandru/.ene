@@ -175,8 +175,8 @@ async function openTitle(id) {
   if (S.pending) { const pq = S.pending; S.pending = null; QB_TITLE.set(pq); await QB_TITLE.run(); if (pq.seek != null) seekTo(pq.seek, pq.sec, pq.i); }
 }
 // a single frame (one frame long) -> +300 ms, so the thumbnail does not land on the last frame of the previous scene;
-// long rows (chapter, title) -> the middle frame
-const thumbT = (t0, t1) => (t1 == null || t1 - t0 <= 100 ? t0 + 300 : t1 - t0 <= 30000 ? t0 : (t0 + t1) / 2) / 1000;
+// any longer row (a sequence, a cue) -> its middle frame
+const thumbT = (t0, t1) => (t1 == null || t1 - t0 <= 100 ? t0 + 300 : (t0 + t1) / 2) / 1000;
 function seekTo(ms, sid, i) {
   const v = $('#player video');
   if (v) { v.currentTime = ms / 1000; v.play().catch(() => { }); }

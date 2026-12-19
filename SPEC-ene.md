@@ -26,7 +26,7 @@ profiles and implementation notes that do not constrain a reader or a writer.
    synopsis (in any number of variants and languages), of its tags, of its people (cast and characters,
    as text) and summaries of the timeline part. A title-part row has no time.
 3. **The timeline part** holds segments `[f0, f1)` in **frames** of a version, of any length: one frame,
-   one subtitle cue, one scene, one chapter. Segments overlap and nest freely. On a segment live
+   one subtitle cue, one sequence between two cuts, one chapter. Segments overlap and nest freely. On a segment live
    embeddings, one per modality: text (what is said or written there), audio (what is heard), image (one
    frame), video (the sequence, the action).
 4. **One vector space per key.** Every vector of a key comes from one model, so a text query compares
@@ -110,9 +110,9 @@ A segment is `[f0, f1)` in the version's frames, `0 ≤ f0 ≤ f1`, both `i32`. 
 | what | encoding |
 |---|---|
 | one frame `n` | `[n, n + 1)` |
-| a span of time given in seconds or milliseconds (a subtitle cue, an audio window) | `f0 = floor(t0 · fps)`, `f1 = ceil(t1 · fps)`: a span never shrinks |
+| a span of time given in seconds or milliseconds (a subtitle cue, a stretch of sound) | `f0 = floor(t0 · fps)`, `f1 = ceil(t1 · fps)`: a span never shrinks |
 | a version with a variable frame rate | the writer declares the nominal rate at which it decoded (decoders can force a constant rate); frame indices are exact, the map to the axis uses the nominal rate |
-| a version without pictures (an audio-only file) that still has a timeline | declares a nominal rate (the axis rate is the natural choice) |
+| a version without pictures (an audio-only file) that still has a timeline | declares the rate it counts in: the sample rate of its sound, which loses nothing, or the rate of the title's axis when that is a picture's |
 
 Finer than a frame (audio samples) cannot be expressed; no row that serves search is that fine.
 
@@ -123,7 +123,7 @@ Finer than a frame (audio samples) cannot be expressed; no row that serves searc
 | part | section flag | `TITLE` or `TIMELINE` |
 | segment | `i32[2]` | timeline part only, §2.3 |
 | modality | u8 | `0 text`, `1 image`, `2 video`, `3 audio`, `4 mixed` (interleaved text + media in one context) |
-| role | ≤ 16 bytes UTF-8 | what the embedding is *of*. Reserved in the title part: `title` (the name), `synopsis`, `tag`, `person` (one cast member or character, as text: "Michael Knight, played by David Hasselhoff"), `summary` (a representative vector of a timeline section, §2.6). Reserved in the timeline part: `cue` (one subtitle line), `frame` (one picture). Any other value is free and belongs to the pipeline that wrote it (`scene`, `window`, `chapter`, `speech`, …) |
+| role | ≤ 16 bytes UTF-8 | what the embedding is *of*. Reserved in the title part: `title` (the name), `synopsis`, `tag`, `person` (one cast member or character, as text: "Michael Knight, played by David Hasselhoff"), `summary` (a representative vector of a timeline section, §2.6). Reserved in the timeline part: `cue` (one subtitle line), `frame` (one picture). Any other value is free and belongs to the pipeline that wrote it (`sequence`, `scene`, `chapter`, …) |
 | lang | ≤ 4 bytes | ISO 639-2/3 code for text rows and for speech, empty otherwise |
 | version | index | the contribution the row belongs to |
 | vector | `dim` values | the embedding, L2-normalized before quantization |
@@ -138,7 +138,7 @@ quantization, codec, stored width and input fingerprint `prep` (§2.7), written 
 Rules:
 
 - `id`: ≤ 32 bytes UTF-8, unique within the version. `(version_id, id)` is the replacement key (§3.9).
-  Ids are free; a pipeline names its sections as it likes (`cue.ron`, `frame`, `window.30s`, `synopsis`).
+  Ids are free; a pipeline names its sections as it likes (`cue.ron`, `frame`, `video`, `synopsis`).
 - timeline sections carry a `time` column and are **sorted by `f0`, then `f1`**, ascending: time-range
   filtering is a bisection, and the delta codecs (§4) profit from temporal coherence. Title sections carry
   no `time` column.
@@ -319,7 +319,7 @@ asked for). Recommended content:
                  "video": {"codec": "h264", "width": 1920, "height": 1080, "fps": "30/1", "frames": 19036},
                  "audio": [{"index": 1, "lang": "und", "codec": "mp3", "channels": 2, "sample_rate": 48000}],
                  "subtitles": []},
-      "generator": {"tool": "ene", "version": "...", "profile": "ene-1", "created": "2026-10-28T10:00:00Z",
+      "generator": {"tool": "ene", "version": "...", "profile": "ene-2", "created": "2026-10-28T10:00:00Z",
                     "contributor": "...", "compute": {"device": "cuda", "dtype": "bfloat16", "batch_size": 16}},
       "alignment": {"method": "reference | manual | frame-match | audio-xcorr", "note": "..."}
     }
@@ -327,8 +327,8 @@ asked for). Recommended content:
   "spaces": {"eg2-768": {"model": "google/embeddinggemma-2", "revision": "f9972ac2…", "dim": 768, "mrl": [768, 512, 256, 128],
                          "normalized": true, "pooling": "mean", "modalities": ["text", "image", "video", "audio"],
                          "libs": {"sentence-transformers": "6.2.0", "transformers": "5.20.2", "torch": "2.14.1"}}},
-  "sections": {"<version_id hex>/<id>": {"prep": {"profile": "ene-1", "prompt": "title: {title} | text: ", "tokens": 70, "frames": 30, "fps": 1,
-                                                  "resize": ["ffmpeg", "bicubic", 448, 252], "source": [1920, 1080, "h264"], "lossy": null},
+  "sections": {"<version_id hex>/<id>": {"prep": {"profile": "ene-2", "prompt": "title: {title} | text: ", "tokens": 140, "frames": 32, "fps": 1,
+                                                  "resize": ["ffmpeg", "bicubic", 1070, 602], "source": [1920, 1080, "h264"], "lossy": null},
                                          "origin": "embedded | external | asr | mt | manual",
                                          "tags": [{"label": "rabbit", "source": "manual", "weight": 1.0}]}}
 }
@@ -338,7 +338,7 @@ The texts the rows embed (the name, the synopsis, the cues, the tag labels, the 
 `text` columns of their sections, not here; the description only adds what has no row.
 
 `prep` is the section's input fingerprint (§2.7): an object written exactly as the space's profile defines
-it (§6.1 for `ene-1`), canonicalized (RFC 8785: sorted keys, no whitespace) before it is hashed into the
+it (§6.1 for `ene-2`), canonicalized (RFC 8785: sorted keys, no whitespace) before it is hashed into the
 section record's `prep` field (§3.5). The format does not interpret its keys; a reader without a profile
 for the space compares fingerprints and nothing else. Compute details (`generator.compute`: device, dtype,
 batch size) are informative and never part of `prep`: they are measured not to change the information
@@ -412,8 +412,8 @@ A policy is the writer's choice per section; every reader understands every comb
 | `fast` | codec `none` for every section, all sections row ranges of one shared block (`ONE_BLOCK`); `fp32` rows below 1 024 rows in the packet, `int8` rows from 1 024 on; `fast-fp32` / `fast-int8` force one form | servers that keep thousands of files open: nothing to decode, one GEMV on the file bytes (fp32) or one parallel cast and one GEMV (int8) |
 | `lossless` | `fp32 + zstd` everywhere | archival, benchmarks |
 
-The 32-row threshold sits between the measured sections: those of 1–26 rows (title part, chapters)
-cost nothing at `fp16`, and every section of 42 rows or more was measured at `int8 + delta` with recall@10
+The 32-row threshold sits between the measured sections: those of 1–14 rows (the title part)
+cost nothing at `fp16`, and every section of 124 rows or more was measured at `int8 + delta` with recall@10
 ≥ 0.95. The threshold itself has not been swept.
 
 ## 5. From the file to the local space
@@ -457,8 +457,8 @@ For each packet of a file, in order:
 4. the description block is not touched.
 
 Cost: with `codec = none` ingestion is a memory copy of the columns; with the delta codecs it is bound by
-zstd and the XOR pass (§8.2: a 65-minute title, 2 134 rows, is ready for its first scores 2.6 ms after
-open under `compact` and 0.45 ms under `fast`).
+zstd and the XOR pass (§8.2: a 65-minute title, 1 670 rows, is ready for its first scores 2.6 ms after
+open under `compact` and 1.2 ms under `fast`).
 
 ### 5.3 What the stored columns make possible (informative)
 
@@ -489,15 +489,49 @@ A profile is a pipeline's choice of segments, modalities and roles. It is docume
 interpretable and its measurements reproducible; **none of it is part of the format**, and two profiles of
 the same title coexist as two versions.
 
-### 6.1 Profile `ene-1` (the reference pipeline, `ene build`)
+The format does not ask how a vector was obtained, only that the row says the truth about itself: the segment is what the
+vector describes, and `prep` (§2.7) names the procedure exactly enough to tell a duplicate from a variant. A row is worth
+what it reflects, a picture, a sequence, the sound of a sequence, a line of dialogue, so a profile cuts where the content
+cuts and takes its segments from the content, not from a length of its own.
+
+### 6.1 Profile `ene-2` (the reference pipeline, `ene build`)
 
 One version, `REFERENCE` + `TIMELINE`, frames at the source's frame rate; the axis is that rate.
+
+**The timeline is cut where the picture cuts, never on a clock, and no length in it is the profile's.** A *sequence* is
+the run of frames from one scene cut to the next: the first starts at frame 0, the last ends with the version, and together
+they tile it, without gaps and without overlaps. A cut is every frame whose ffmpeg scene score (`select`, the difference
+from the frame before it) is above the cut threshold, so a sequence is as short or as long as the picture makes it, one
+frame included. Every sequence gives one `video` row and one `audio` row on the same frames `[f0, f1)`, and the picture at
+its cut, the transition itself, gives one `frame` row. A row of sound has two bounds and both are the model's: sound longer
+than one context holds is written as the fewest equal parts that fit, each a row inside its sequence, and a sequence with
+less sound than the model takes (the track ended before the picture) has no `audio` row. A version without pictures has no
+cuts: its frames are the samples of its sound, at the source's sample rate, and it is one sequence, written by that rule
+alone (a cut detector for sound is open, §10).
+
+**Nothing is fixed that does not have to be.** What the pipeline needs to know about the model it reads from the model
+when it runs (`ene.embed.Embedder`); what is a choice of the profile is a parameter of the build with a default. Both are
+written into the file (`generator.cutting`, `prep`), so a build that chose otherwise says so and its rows are variants
+(§2.7). What the model is handed for a row is procedure: it changes the vector, not the segment. The bounds and the
+defaults, each with who sets it and why:
+
+| | with the reference model | who sets it, and why |
+|---|---|---|
+| the input of one row | 8 192 tokens | **the model**: the context its card states. Its configuration allows 262 144 positions, so this is the range it was built and evaluated for, not a wall, and its processor does not cut what exceeds it (§7): the pipeline counts, with the model's processor, before it embeds. `Embedder(context_tokens=…)` to try beyond it |
+| the most sound in a row | 327.52 s | follows from the line above: the longest clip whose tokens fit one context, counted with the processor when the build starts, written nowhere |
+| the least sound in a row | 129 samples (8 ms) | **the model**: a shorter clip fails in its first convolution. Found by asking the model, written nowhere |
+| the pictures of a sequence | 1 per second, at most 32, 140 tok each | **a default, not a bound**: the model's own sampling of a video (`fps`, `max_frames`, `max_soft_tokens` of its processor), read from it. `--video-fps`, `--video-frames` and `--tokens` change it; the bound is the context (frames × tokens ≤ 8 192, so 58 frames at 140 tok or 117 at 70) |
+| the tokens of a picture | 280 | **a default**: the model's own budget for one picture, read from it; `--tokens frame=…` (the budgets the model takes: §7) |
+| the size a picture is decoded at | 645 120 pixels (1 070 × 602 at 16:9), never above the source | **the model**: it resizes every picture to budget × 2 304 pixels (patch 16 × pooling 3, squared), so one decoded smaller is enlarged before the model sees it and one decoded larger is thrown away. Measured (124 pictures of one 1080p title): decoded 448 px wide instead, the same picture has cos 0.938–1.000 (median 0.982) with itself and another nearest picture in 33 % of cases. `--frame-width` for less: the decoded pictures are held in memory until their rows are written, 1.84 MiB per second of video at this size |
+| the cut threshold | 0.3 | **the profile's choice**: ffmpeg's documentation of `select` gives 0.3–0.5 as the sane range for the scene score, and the low end misses fewer cuts. `--cut-threshold`; what the detector does not see is in §10 |
+| the sequences shown in the title row | 6 | **the profile's choice**, not measured against other numbers (§10). `--title-sequences` |
+| the frames of a version | 2³¹ − 1 | **the format**: a segment is two int32 (§2.3) |
 
 **Title part**
 
 | section id | role | modality | rows | what goes into the model (8 192-token budget) |
 |---|---|---|---|---|
-| `title` | `title` | mixed | 1 | `title: … \| text: name + synopsis + tags` interleaved with ~6 key frames (280 tok each) and ~4 audio segments of 30 s (750 tok each) |
+| `title` | `title` | mixed | 1 | `title: … \| text: name + synopsis + tags` interleaved with 6 sequences spread over the title: the picture each opens on (280 tok) and the whole sound of as many of them as the context holds, the shorter first (25 tok per second); no sound is cut to a length |
 | `synopsis` | `synopsis` | text | 1 per language given | `title: {title} \| text: {synopsis}`; the synopsis in the text column |
 | `tag` | `tag` | text | 10–40 | `title: {title} \| text: {label}` per tag; labels in the text column |
 | `person` | `person` | text | one per cast member or character given | `title: {title} \| text: {character}, played by {actor}`; text in the text column |
@@ -507,47 +541,56 @@ One version, `REFERENCE` + `TIMELINE`, frames at the source's frame rate; the ax
 
 | section id | role | modality | segment | rows | what goes into the model |
 |---|---|---|---|---|---|
-| `chapter` | `chapter` | mixed | 150 s, fixed grid or scene cuts | 18 | video 1 fps, ≤ 29 frames at 140 tok + the chapter's audio (explicit `max_length`) |
-| `audio.30s`, `video.30s` | `window` | audio, video | 30 s, 15 s stride | 2 × 180 | 30 s of audio (750 tok); 30 frames at 1 fps at 70 tok |
-| `frame` | `frame` | image | one frame at each scene cut, `[n, n+1)` | 100–500 | the picture, 280 tok |
-| `audio.5s` | `speech` | audio | 5 s | 540 | 5 s of audio, 125 tok |
+| `video` | `sequence` | video | one sequence, `[cut, next cut)` | 140–530 | the model's sampling of a video: one frame per second counted from the sequence's own first frame, so every frame is of that sequence and the shortest one has a frame; at most 32 frames (thinned uniformly above that), 140 tok each |
+| `audio` | `sequence` | audio | the same sequence | 140–530 | all the sound of the sequence, 25 tok per second; nothing is truncated |
+| `frame` | `frame` | image | the frame at each scene cut, `[n, n+1)` | 140–530 | the picture, 280 tok |
 | `cue.<lang>` | `cue` | text | the cue's span, rounded outwards to frames | 500–2 000 | `title: {title} \| text: {cue}`; cue text in the text column; `origin` in the description (`embedded`, `external`, `asr`, `mt`) |
 
-**Input fingerprint `prep`** (§2.7, §3.7) of every `ene-1` section: `profile: "ene-1"`, then, per modality,
+How the version was cut is written next to the generator (§3.7), as `generator.cutting`: `{"unit": "sequence", "detector":
+"ffmpeg select scene", "threshold": 0.3}`.
+
+**Input fingerprint `prep`** (§2.7, §3.7) of every `ene-2` section: `profile: "ene-2"`, then, per modality,
 what §8.4 measured to move a vector by more than the int8 storage error. Text rows: `prompt` (the
-template). Image rows: `tokens` (the soft-token budget), `resize` (`["ffmpeg", "bicubic", w, h]`, 448 px
-wide), `source` (`[w, h, codec]` of the version's video), `lossy: null` (frames go from the decoder to the
-model, never through JPEG). Video rows: the image fields plus `frames` and `fps`. Audio rows: `sample_rate`
-(16 000) and `max_length` (samples). Mixed rows: the fields of every modality present. Left out on purpose,
-measured: device, compute dtype, batch size (they go to `generator.compute`). Two `ene-1` builds of the
+template). Image rows: `tokens` (the soft-token budget), `resize` (`["ffmpeg", "bicubic", w, h]`, the size
+the picture was decoded at), `source` (`[w, h, codec]` of the version's video), `lossy: null` (frames go from the decoder to the
+model, never through JPEG). Video rows: the image fields plus `frames` (the most a row hands over) and `fps`
+(counted from the sequence's first frame). Audio rows: `sample_rate` (the whole sound of the segment goes in, so no length
+is part of the fingerprint). Mixed rows: the fields of every modality present. Left out on purpose,
+measured: device, compute dtype, batch size (they go to `generator.compute`). Two `ene-2` builds of the
 same version therefore agree in `prep` and their rows are duplicates (§5.2); a build at 140 tokens, from a
 480p rendering or resized with PIL is a variant.
 
-Measured on four titles (10.6–64.9 min; `bench/telemetry.md`, `bench/conclusions.md`): 5.4–5.7 s of compute per
-minute of video at 720p/1080p (10.5–11.2× real time), 3.9 s/min at 360p (15×); ffmpeg decoding 35–55 % of it,
-the video windows 26–38 % (CPU preprocessing bound, GPU 68 %), the chapters 8 %, audio 7–9 %, frames 3–10 %; peak
-VRAM 2.7 GiB; 12.8–19.7 KB of `.ene` per minute of video under `compact`, 960–1 325× below the source; 96–98.5 %
-of the bytes are vectors.
+Measured on four titles (10.6–64.9 min; `bench/telemetry.md`): 125–552 sequences per title, half of them shorter than
+2.8–8.3 s, nine in ten shorter than 8.5–45.6 s, the longest 68–265 s (none had more sound than a context holds), the
+shortest one frame; 25 of the 1 032 last less than a second. Half of the running time lies in sequences of at least 8–46 s.
+4.1–6.1 s of compute per minute of video at 720p/1080p (9.8–14.5× real time), 2.9 s/min at 360p (20.8×); ffmpeg decoding
+32–64 % of it (one pass for the cuts and the frames, at the size the model uses), the video rows 27–49 % (CPU preprocessing
+bound), the frames 4–13 %, the sound 3–7 %; peak VRAM 3.85 GiB; 5.6–21.1 KB of `.ene` per minute of video under `compact`,
+1 070–2 576× below the source; 96.8–98.3 % of the bytes are vectors. The title row took the picture and the whole sound of
+6 sequences on three titles; on the fourth the sixth is the last sequence, which has no sound (the track ends before the
+picture), so it gave its picture only. No sound was left out for want of room.
 
-What the data said about this profile (`bench/conclusions.md` §5): a mixed audio+video window is the
-video window (cos 0.93–0.996; silence instead of sound changes nothing), and in any mixed context the
-visual tokens dominate (§7), so the timeline part is written **per modality** and never mixed except for
-the chapter rows; a chapter row was the centroid of the mixed windows that pipeline wrote (recall@1 0.94–1.0) and is nearer
-to the centroid of its own video windows than to any other chapter's in 42–100 % of the chapters under `ene-1` (§8.3),
-so it could be derived instead of encoded (open, §10).
+What the data said about this profile (`bench/telemetry.md`; `bench/conclusions.md` §5 for the first point): a row with
+sound and picture in one context is the video row (cos 0.93–0.996; silence instead of sound changes nothing), and in any
+mixed context the visual tokens dominate (§7), so the timeline part is written **per modality**: the picture, the action and
+the sound of a sequence are three descriptions of it, each kept. The sound and the picture of the same sequence do not find
+each other (recall@1 of the pair 0–11 %, chance level): each answers its own queries. The picture at a cut is close to the
+video row of the sequence it opens (cos 0.90–0.92, and first among all the video rows for 59–84 % of the cuts) and is not
+that row: one is a moment, the other what happens after it. For 24–27 text queries per title the best row stands 2.1–3.4
+standard deviations above the mean of its section in `video`, 2.6–2.9 in `audio` and 2.2–3.2 in `frame`.
 
 ### 6.2 Other profiles the format carries without change
 
 - one vector per frame (`frame` role, `[n, n+1)` for every `n`; 2 h at 30 fps = 216 000 rows = 166 MB
   of `int8` rows, 1.7 MB of frames);
-- scene-level `video` rows from a shot detector, of any length;
+- chapter or scene rows that span several sequences;
 - a subtitle in another language from another contributor (`cue.ron`, a new version with the map that
   aligns that contributor's file to the axis; `origin: mt` when machine-translated);
 - a hand-written synopsis in a second language, or a cast list (`synopsis`, `person`): a version without
   a timeline, title part only, no source file;
 - a second space (a face model) on the same `frame` segments, under its own key.
 
-## 7. The model of profile `ene-1`: EmbeddingGemma 2 (informative; what the documentation says, what was verified)
+## 7. The model of profile `ene-2`: EmbeddingGemma 2 (informative; what the documentation says, what was verified)
 
 Sources read in full: the HF and Google model cards (v2), the multimodal and getting-started guides, the
 Google launch, AI Edge and developer-guide posts, the sentence-transformers 6.0/6.1 release notes, the
@@ -558,80 +601,81 @@ sbert input-formats guide, the model's configuration files (`config.json`, `proc
 |---|---|---|
 | model | 740M (text 270M + vision 170M + audio 300M), Gemma 4, Apache 2.0, not gated | 1.42 GiB downloaded; load 3.8 s; 1.40 GiB VRAM; `modalities = text, image, audio, video, message` |
 | space | 768-d, mean pooling, L2-normalized; Matryoshka 768/512/256/128 with renormalization | mean cosine error vs 768: 0.004 at 512, 0.010 at 256, 0.087 at 128 (RO text) |
-| context | 8 192 tokens, shared by all modalities | |
-| image | 280 soft tokens by default; budget ∈ {70, 140, 280, 560, 1120}; aspect-preserving resize, patch 16, pooling 3 | 720p → 142 ms; a frame with a conductor → top "orchestră condusă de un dirijor" |
-| video | 140 tok/frame by default, 1 fps, `max_frames` 32, `overflow_strategy` uniform/truncate, `add_timestamps` needs `VideoMetadata.fps` | 10 frames @ 1 fps → 278 ms |
-| audio | mono 16 kHz, 25 tok/s, "~327 s" within the budget | **by default only the first 30 s**: `Gemma4AudioFeatureExtractor` has `max_length=480_000` samples and `truncation=True`; 60 s and 120 s gave the same 750 tokens as 30 s (cos 1.0). Raised per call with `processing_kwargs={"audio": {"max_length": N}}`: 120 s → 3 000 tokens, 217 ms, 1.77 GiB VRAM. The pipeline always sets an explicit `max_length` |
-| audio → text | MSEB retrieval MRR@10 69.5 | 20 s of RO speech → "A person speaking in Romanian" 0.78 (top); speech is searchable by text without transcription (z-score 3.3–3.8 on documentaries) |
+| context | 8 192 tokens, shared by all modalities | counted with the model's processor: 267 tokens per picture at the 280 budget, 25 per second of sound plus 3 per clip. **The processor does not cut a context that exceeds the limit** (text + 6 pictures + 400 s of sound = 11 635 tokens passed through), so the pipeline counts before it embeds |
+| image | 280 soft tokens by default; budget ∈ {70, 140, 280, 560, 1120}; aspect-preserving resize, patch 16, pooling 3 | whatever size it comes in, a 16:9 picture reaches the model as 2 520 patches of 16 px (645 120 pixels, 268 tokens with the two that frame it) at the 280 budget: one decoded at 448 × 252 is enlarged 2.4× on the way. 720p → 142 ms; a frame with a conductor → top "orchestră condusă de un dirijor" |
+| video | 140 tok/frame by default, 1 fps, `max_frames` 32, `overflow_strategy` uniform/truncate, `add_timestamps` needs `VideoMetadata.fps` | 10 frames @ 1 fps → 278 ms. Clips of 1, 5 and 30 frames in one batch: each within 3·10⁻⁴ (1 − cos) of the same clip alone; a clip of one frame is the picture (cos 1.000 with the image at the same budget); 300 frames thinned to 30 by the processor or by the pipeline: 1.6·10⁻³ apart |
+| audio | mono 16 kHz, 25 tok/s, "~327 s" within the budget | the longest clip whose tokens fit one context, counted with the processor: 5 240 320 samples (327.52 s). **by default only the first 30 s**: `Gemma4AudioFeatureExtractor` has `max_length=480_000` samples and `truncation=True`; 60 s and 120 s gave the same 750 tokens as 30 s (cos 1.0). Raised per call with `processing_kwargs={"audio": {"max_length": N}}`: 120 s → 3 000 tokens, 217 ms, 1.77 GiB VRAM; 265 s → 6 625 tokens, 1.1 s, 2.27 GiB; the shortest clip accepted alone is 129 samples (8 ms). **A short sound says little about which sound it is**: of 40 places per title (three titles), a clip is nearer to the 5 s that start at its own place than to the 5 s of any other place for 1–9 at 0.3 s, 13–28 at 1 s, 23–38 at 2 s and 35–40 at 3 s; clips of 0.1 s from unlike places have cos 0.98–0.995 with each other. No length separates a row that says something from one that does not, so the profile writes the row of every sequence and the segment says how much sound it heard. A clip in a batch padded to a longer one is 5·10⁻⁵–5·10⁻⁴ (1 − cos) from the same clip alone, what the batch shape alone moves it by. The pipeline always sets an explicit `max_length` |
+| audio → text | MSEB retrieval MRR@10 69.5 | 20 s of RO speech → "A person speaking in Romanian" 0.78 (top); speech is searchable by text without transcription (the best `audio` row stands 2.6–2.9 standard deviations above the mean of its section) |
 | interleaved | `{"text": "... <\|image\|> ... <\|audio\|>", "image": …, "audio": …}` → one vector | title + frame + audio → top: the title's own synopsis sentence about the conductor and his orchestra, 0.76 |
 | interleaved: who dominates | undocumented | **the visual tokens dominate the mean**: 30 frames + 30 s audio → cos 0.997 with video alone, 0.68 with audio alone; audio counts only when alone in the context |
 | prompts | text: `task: search result \| query: ` (query), `title: {t} \| text: ` (document; the real title helps); media without prefix | |
 | precision | bf16 or fp32; **never fp16** (silent NaN). Storing the *resulting* vectors in fp16/int8 is unaffected | the model's own L2 normalization runs in bf16 and leaves norms in [0.998, 1.004]; the pipeline renormalizes in fp32 before quantization |
-| determinism | undocumented | the output is a deterministic function of (input, batch shape): 32 batch sizes → 11 kernel classes, bit-identical within a class, 1 − cos ≤ 8.6·10⁻⁴ between classes (the order of the int8 storage error); fp32 and CPU land in the same regime. Preprocessing moves vectors 30–2 000× more (token budget, resize path, source rendering, JPEG; §8.4): these, and not device, dtype or batch, are the `prep` of an `ene-1` section (§6.1) |
+| determinism | undocumented | the output is a deterministic function of (input, batch shape): 32 batch sizes → 11 kernel classes, bit-identical within a class, 1 − cos ≤ 8.6·10⁻⁴ between classes (the order of the int8 storage error); fp32 and CPU land in the same regime. Preprocessing moves vectors 30–2 000× more (token budget, resize path, source rendering, JPEG; §8.4): these, and not device, dtype or batch, are the `prep` of an `ene-2` section (§6.1) |
 | scores | the cosine is high even for unrelated pairs (~0.6–0.75) | "interviu" vs "peisaj" = 0.75 → ranks and relative scores, not thresholds |
 | faces, names | not a face model | a person is found by text (`person` rows), not by the picture |
-| languages | multilingual | the same query in RO and EN finds the same moment in 17–70 % of cases (cos between the two queries 0.79–0.88): text rows in every available language are the coverage |
+| languages | multilingual | the same query in RO and EN finds the same row in 0–58 % of cases (cos between the two queries 0.79–0.88): text rows in every available language are the coverage |
 | selective loading | `config_kwargs={"vision_config": None}` etc.; vectors stay compatible across configurations | |
 | dependencies | sentence-transformers ≥ 6.1, transformers 5 | 6.2.0 / 5.20.2; audio and video decoded with ffmpeg, without torchcodec |
 
 ## 8. Measured (informative; `bench/`)
 
-### 8.1 Size and fidelity (Big Buck Bunny grid, confirmed on four titles)
+### 8.1 Size and fidelity (four titles, the rows of profile `ene-2`; `bench/<slug>.bench.md`)
 
 The metric: bytes per row and per minute of video for size; `recall@10` against `fp32` at 768 d (strict,
-and tolerant to ±1 neighbouring row where rows overlap) and the mean cosine error for information; MB/s at
+and tolerant to ±1 neighbouring row) and the mean cosine error for information; MB/s at
 decode and time to the first `q @ M.T` for speed. fp32 vectors are noise to classical compressors; the gain
-comes from quantization, then entropy coding of the temporal delta.
+comes from quantization, then entropy coding. Ranges are over the `video`, `audio` and `frame` sections of the four titles
+(124–552 rows each).
 
 | stage | candidate | measured (768 d) | verdict |
 |---|---|---|---|
-| reference | JSON text + zlib | 2 990–3 520 B/row, as much as raw fp32 | eliminated |
+| reference | JSON text + zlib | 4 846–4 944 B/row, more than raw fp32 | eliminated |
 | reference | raw fp32 | 3 072 B/row | baseline |
-| quantization | fp16 + zstd | 1 182 B/row, 2.6×, recall 1.000 | small sections |
-| quantization | int8 + scale | 770 B/row, 4×, cos error 0.0008–0.001, recall 0.95–0.98 | the base |
-| coding | int8 + zstd | 518–569 B/row, 5.4–5.9×, decode 450–1 000 MB/s | good |
-| coding | int8 + brotli / lzma | same bytes as zstd, decode 17–300 MB/s | eliminated |
-| coding | int8 + lz4 | 740–778 B/row | eliminated |
-| coding | RLE | 1 484–1 508 B/row, 2× worse than raw int8 | eliminated |
-| ENE codec | int8 + `ene-delta` | 428–517 B/row, 6–7.2×; decode 150–230 MB/s | available |
-| ENE codec | int8 + `ene-xdelta` | 445–540 B/row, +5–6 %; decode 7× faster (0.5 ms vs 3.3 ms per 2 134 rows) | **default (`compact`)** |
-| Matryoshka at write time | 512 / 256 / 128 + int8 + delta | 290–350 / 150–187 / ~100 B/row; strict recall 0.86–0.96 / 0.79–0.90 / 0.58–0.81 | **at read time only**: the truncation error at 256 d (0.013–0.018) equals the gap between stored neighbours (0.010–0.020), so it permutes them |
-| bin | 768 bits + zstd | 87–98 B/row, recall 0.54–0.80 | sieve only |
+| quantization | fp16 + zstd | 1 410–1 416 B/row, 2.2×, recall 0.995–0.998 | small sections |
+| quantization | int8 + scale | 772 B/row, 4×, cos error 0.0008–0.0009, recall 0.95–0.98 | the base |
+| coding | int8 + zstd | 512–564 B/row, 5.4–6.0×, decode 520–1 230 MB/s | good |
+| coding | int8 + brotli / lzma | 497–565 B/row, decode 23–300 MB/s | eliminated |
+| coding | int8 + lz4 | 733–770 B/row | eliminated |
+| coding | RLE | 1 481–1 505 B/row, 2× worse than raw int8 | eliminated |
+| ENE codec | int8 + `ene-delta` | 459–532 B/row, 5.8–6.7×, 3–10 % below zstd; decode 210–315 MB/s (2.3–3.5 ms per 1 000 rows) | available |
+| ENE codec | int8 + `ene-xdelta` | 488–553 B/row, 5.6–6.3×, from 5 % below zstd to 0.5 % above; decode 480–900 MB/s (0.8–1.5 ms per 1 000 rows; zstd alone 0.6–1.4) | **default (`compact`)** |
+| Matryoshka at write time | 512 / 256 / 128 + int8 + delta | 309–377 / 158–196 / 81–100 B/row; strict recall 0.86–0.94 / 0.74–0.89 / 0.54–0.77 | **at read time only**: the truncation error at 256 d (0.012–0.024) equals the gap between a row's two nearest stored neighbours (0.006–0.026), so it permutes them |
+| bin | 768 bits + zstd | 91–96 B/row, recall 0.44–0.64 | sieve only |
 
-Confirmed on four titles (10.6–64.9 min) under `compact`: int8 + `ene-xdelta` at 468–538 B/row with recall@10
-0.957–0.970 (0.968–0.986 at ±1 row) and cos error 0.0008–0.0009 on every large section (`bench/telemetry.md`); int8 +
-`ene-delta` on the same rows 429–516 B/row. The delta gains from temporal
-coherence: neighbouring 30 s windows have cos 0.92–0.95, 5 s audio rows 0.80–0.84, and the nearest stored
-neighbour is the temporal neighbour in ~90 % of rows. Also measured: audio and video rows of the same
-moment do not match each other (recall@1 of the pair 1–12 %, chance level), which is why every modality
-is stored as its own rows; for absent concepts the model still returns a top-1 (0.62–0.65 vs 0.72–0.80
-when the concept exists), hence the need for annotated ground truth (§10).
+Under `compact` the timeline sections land at 488–553 B/row with recall@10 0.952–0.979 (0.963–0.982 at ±1 row). The delta
+codecs gain from the likeness of neighbouring rows, and sequences are cut exactly where the content changes: neighbouring
+sequences have cos 0.75–0.91, and the nearest stored neighbour of a row is its neighbour in time for 7–25 % of the rows.
+The delta step therefore buys little here; whether `compact` keeps it for such rows is open (§10). Also measured: audio and
+video rows of the same sequence do not match each other (recall@1 of the pair 0–11 %, chance level), which is why every
+modality is stored as its own rows; for absent concepts the model still returns a top-1 (0.62–0.65 vs 0.72–0.80 when the
+concept exists), hence the need for annotated ground truth (§10).
 
 ### 8.2 Loading time (`bench/loading.md`)
 
-Measured with the reference reader on the files `ene-1` writes under the §3 layout (13 sections per title, 8 of them
+Measured with the reference reader on the files `ene-2` writes for four titles (392–1 670 rows in 9 sections, 6 of them
 in the title part): best of 7 in a warm process on one machine, through `ene.open` and `EneFile.search`, the files in
 the page cache, `verify=False`.
 
 | scenario | `compact` with `ene-delta` | `compact` | `fast` |
 |---|---|---|---|
-| one title, 1 879 rows: open → first scores on every row | 5.3 ms | 2.9 ms | 0.74 ms (int8 form) |
-| one title, 1 044–1 130 rows: the same | 3.0–3.2 ms | 1.7 ms | 0.47–0.54 ms (int8 form) |
-| one title, 356 rows: the same | 1.5 ms | 1.0 ms | 0.42 ms (fp32 form) |
-| one title: open → title part only (8 sections, "which title?") | 0.4 ms | 0.4 ms | — |
-| one title, first call of a fresh process (after `import ene`): open → first scores on every row | 2.1–6.2 ms | 1.7–3.8 ms | — |
-| 1 000 titles: open all + title part of each, through the files (warm) | — | 0.42 s | — |
-| 1 000 titles: persisted index (§5.4) over 17 750 title-part rows: build / size | — | 0.9 s / 55 MB | same |
-| 1 000 titles: index open / warm scores over the title parts / first call of a process | — | 0.26 ms / 1.7 ms / 15 ms | same |
+| one title, 1 670 rows: open → first scores on every row | 4.8 ms | 2.6 ms | 1.2 ms (int8 form) |
+| one title, 661 rows: the same | 2.1 ms | 1.3 ms | 0.48 ms (fp32 form) |
+| one title, 392–431 rows: the same | 1.7 ms | 1.1 ms | 0.26–0.29 ms (fp32 form) |
+| one title: open → title part only (6 sections, "which title?") | 0.4 ms | 0.4 ms | 0.3–0.4 ms |
+| one title, first call of a fresh process (after `import ene`): open → first scores on every row | 2.5–7.3 ms | 1.9–5.5 ms | 0.9–3.6 ms |
+| 1 000 titles: open all + title part of each, through the files (warm) | — | 0.45 s | — |
+| 1 000 titles: persisted index (§5.4) over 15 750 title-part rows: build / size | — | 0.8 s / 49 MB | same |
+| 1 000 titles: index open / warm scores over the title parts / first call of a process | — | 0.27 ms / 1.1 ms / 19 ms | same |
 
 Two finish lines were stated before measuring and met in three consecutive runs on the layout that preceded §3, with
 the same reader kernels (`bench/loading.md`): within 3× of a hardware bound built from machine constants (`fast`
 1.37–1.58×, `compact` 1.88–2.11×, index 1.10–1.21×), and no standard container (`.npy`, `.npz`, `safetensors`, `pickle`,
 `torch.save`, in both int8 and fp32 form) loading the same vectors faster: `fast` beat every uncompressed one and
 `compact` every compressed one on every title (13–22 µs ahead on the smallest title, 42–218 µs on the others; ahead in
-40 of 40 fresh processes). The §3 figures above are of the same order as those runs' (`compact`: 2.6 ms for 2 134 rows
-then, 2.9 ms for 1 879 rows now; `fast`: 0.43–0.50 ms then, 0.42–0.74 ms now; the title part: 0.36 ms over four
-sections then, 0.4 ms over eight now); the bound and the container comparison have not been rebuilt on them (§10).
+40 of 40 fresh processes). The bound and the container comparison have not been rebuilt on the §3 files (§10). One figure
+of the table is not of the order of those runs' and does not repeat between sessions: the int8 form of `fast` took 1.2 ms
+for 1 670 rows here, and 1.6 ms on the same rows in another session of the same day, against 0.74 ms for 1 879 rows there,
+on the same reader (§10).
 
 What the reader does for it: `os.open` + two `lseek` + one `os.read` of exactly the file size for files
 ≤ 4 MiB (a memory map above); the binary tables parsed with one `tolist()` (~5 µs); nothing else parsed;
@@ -643,19 +687,16 @@ on demand. Alternatives measured and rejected are itemized in `bench/loading.md`
 
 ### 8.3 Summaries
 
-Measured so far: on the pipeline that preceded `ene-1`, whose 30 s windows were mixed audio+video like the
-chapter rows, a chapter row was the centroid of the windows it contained (recall@1 0.94–1.0, cos 0.966 with the
-encoded chapter), which is what `k = 1` relies on. Against the per-modality windows `ene-1` writes, the chapter row
-is nearer to the centroid of its own video windows than to any other chapter's in 42–100 % of the chapters, and to
-that of its audio windows in 20–78 % (`bench/telemetry.md`): a derived chapter would be a centroid per modality,
-not of mixed rows (§10, item 7). Not yet measured: whether `k > 1`
-representatives per timeline section raise the rank of the right title for queries about rare content
-(a concept present in two scenes of a two-hour film) over the centroid alone. The fp32 masters of the
-four titles (`*.master.npz`) allow this without re-embedding; until then profile `ene-1` writes `k = 1`.
+Profile `ene-2` writes `k = 1`: the centroid of the rows of each timeline section. Measured on four titles
+(`bench/telemetry.md`): the title row has cos 0.85–0.89 with the summaries of the `frame` and `video` sections and
+0.76–0.85 with that of `audio`; the picture and the sound summaries of a title have cos 0.76–0.88 with each other. Not yet
+measured: whether `k > 1` representatives per timeline section raise the rank of the right title for queries about rare
+content (a concept present in two scenes of a two-hour film) over the centroid alone, and whether the centroid should weigh
+a row by the length of its sequence. The fp32 masters of the four titles (`*.master.npz`) allow both without re-embedding.
 
 ### 8.4 The same frame on every path (`bench/frames.md`)
 
-100 random frames of Big Buck Bunny, decoded frame-exactly, embedded on the `ene-1` path (ffmpeg bicubic
+100 random frames of Big Buck Bunny, decoded frame-exactly, embedded on the `ene-2` path (ffmpeg bicubic
 448 px, 280 tokens, bf16) and on every path another contributor could take, plus 7 600 repeated runs in
 random order with random batch sizes 1–32. Yardsticks (1 − cos, median): the next frame 3·10⁻³, one second
 away 2.7·10⁻², int8 storage 1.8·10⁻⁴; the query margin top-1 − top-2 over the 100 frames 7·10⁻³.
@@ -683,7 +724,7 @@ The package `ene/` (Python ≥ 3.12; numpy + zstandard for reading, writing and 
 sentence-transformers only for `ene build`): `container.py` (packets, tables, blocks, trailer, overlay
 resolution), `quant.py` (§4), `api.py` (`ene.open`, `EneFile`, `Version`, `Section`, staged edits written as
 one packet, `create`, `overlay`, `compact`, `rewrite`, `Space` = the local space of §5 in memory, `Library`), `index.py` (the persisted local space,
-§5.4, as a packet of this layout), `build.py` (profile `ene-1`, §6.1), `bench.py`, `telemetry.py`, `serve.py` + `webui/` (local GUI),
+§5.4, as a packet of this layout), `build.py` (profile `ene-2`, §6.1), `bench.py`, `telemetry.py`, `serve.py` + `webui/` (local GUI),
 `cli.py` (`python -m ene probe|build|rewrite|edit|overlay|compact|inspect|search|index|bench|telemetry|serve`).
 
 Selection in the API is by part, role, modality, language, version, axis frame range and span length;
@@ -692,27 +733,45 @@ frames are returned in version frames or on the axis, as asked; `add_version(...
 `set(...)` (description keys) are staged and written as one packet by `save()`.
 
 Every module reads and writes this layout: `container.py` and `api.py` implement §2–§5 (`tests/test_container.py`,
-`tests/test_api.py`); `build.py` writes profile `ene-1` (`tests/test_build.py` runs the whole pipeline on a synthetic video
-with a stub in place of the model); `index.py` persists the local space of §5.4 (`tests/test_index.py`); the GUI, the CLI,
+`tests/test_api.py`); `build.py` writes profile `ene-2` (`tests/test_build.py` runs the whole pipeline on a synthetic video
+with three cuts and a stub in place of the model); `index.py` persists the local space of §5.4 (`tests/test_index.py`); the GUI, the CLI,
 the benchmark and the telemetry sit on `api.py`. The sample and the benchmark files of `bench/` were produced by this
 pipeline.
 
 ## 10. Open questions (informative)
 
-1. `k` for summaries (§8.3): to be measured on the four fp32 masters before profile `ene-1` writes anything
+1. `k` for summaries (§8.3): to be measured on the four fp32 masters before profile `ene-2` writes anything
    but `k = 1`.
 2. An annotated semantic ground truth (Big Buck Bunny first, then a documentary), to measure search quality
    rather than fidelity to fp32 (§8.1).
 3. The 32-row threshold of policy `compact` (§4.4), not yet swept.
 4. The hardware bound and the comparison with the standard containers of §8.2, rebuilt on the §3 files (they were
-   measured on the layout that preceded §3; the loading figures themselves are re-measured there).
+   measured on the layout that preceded §3; the loading figures themselves are re-measured there), and why the int8 form
+   of `fast`, cast in parallel, measured 1.6 to 2 times the time of those runs on a title of the same size and moved by a
+   third between two sessions (§8.2).
 5. Per-section PCA or product quantization for very large local spaces (per-frame profiles, §6.2).
-6. Automatic alignment between versions: audio cross-correlation of the `speech` rows as the frame-exact
+6. Automatic alignment between versions: audio cross-correlation as the frame-exact
    witness; the `frame` rows of two versions matched by their image vectors as a consensus check of
    `a`, `b` (an image row locates a moment to about one second, not a frame, §8.4); manual override kept.
-7. Profile `ene-1`: deriving the `chapter` rows from the windows they contain (centroid; recall@1 0.94–1.0,
-   −6 % build time) instead of encoding them; one decoding pass with frames decoded per segment instead of
-   all in memory; batches above 1 for the chapter rows.
+7. Profile `ene-2`, where a row does not yet reflect its content as well as it could:
+   - **gradual transitions.** The scene score compares a frame with the one before it, so a fade or a dissolve, which
+     spreads its change over many frames, need not pass the threshold on any of them and may not open a sequence. Not
+     measured on the four titles; a detector that sees them is open.
+   - **sound has no cuts of its own.** A version without pictures is one sequence (so its title row carries sound only
+     when the whole of it fits one context), and inside a sequence the sound that exceeds one context is cut into equal
+     parts, the one boundary in the file that is not the content's. A cut detector for sound (silences, changes of
+     speaker) is open.
+   - **long takes.** A sequence of several minutes is one `video` row made from the model's default 32 pictures and one
+     `audio` row, so a sentence in it is located only to the sequence unless a `cue` row carries it. More pictures per row
+     fit the context (§6.1) and are a parameter; whether they describe a long take better, or it needs rows inside it,
+     is not measured.
+   - **short sequences.** What the `audio` row of a very short sequence is worth to a reader (§7: under a second the
+     vector says little about which sound it is; the segment says how long it was).
+   - **the title row.** How many sequences it should show, and whether pictures and sound in one context serve it (the
+     visual tokens dominate, §7): 6 is a choice, not a measurement.
+   - whether a summary should weigh its rows by their length now that they differ; whether `compact` keeps a delta step
+     for rows whose neighbours are as unlike as sequences are (§8.1); a pipeline that embeds while it decodes, so that
+     the decoded pictures of a long title need not be held in memory (§6.1).
 8. Forward compatibility: what a reader does with an unknown `quant`, `codec` or `space`, a set reserved
    bit or a non-zero reserved field (skip the section, skip the packet, or fail) is not yet specified.
 

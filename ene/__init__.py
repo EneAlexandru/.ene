@@ -8,8 +8,8 @@ Modules:
   index       the persisted local space (§5.4): the title-part rows of many files stacked, memory-mapped
   probe       ffprobe + hashes for the source file
   media       audio / frame decoding with ffmpeg
-  embed       the model of profile ene-1 (§7), the one module that names it: text, image, audio, video, interleaved
-  build       profile `ene-1` (§6.1): media -> fp32 master -> .ene
+  embed       the model of profile ene-2 (§7), the one module that names it: text, image, audio, video, interleaved
+  build       profile `ene-2` (§6.1): media -> fp32 master -> .ene
   bench       size / information / speed benchmark (§8.1)
   telemetry   the timed stages (time, CPU, VRAM, RSS, throughput) and the software versions
   analysis    geometry, alignment between sections, queries, cold read, byte profile
@@ -18,7 +18,7 @@ Modules:
   cli         python -m ene probe|build|rewrite|edit|overlay|compact|inspect|search|index|bench|telemetry|serve
 """
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 from . import index  # noqa: E402,F401
 from .api import (DEFAULT_POLICY, DEFAULT_POLICY_NAME, POLICIES, EneFile, Hit, Library, Policy, Section, SectionRef, SectionSpec,  # noqa: E402,F401

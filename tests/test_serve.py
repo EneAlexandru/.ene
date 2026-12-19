@@ -34,7 +34,8 @@ def _unit(n, d=768):
 
 def make_ene(path: str, name: str = "Synthetic") -> dict:
     x2, x3 = _unit(7), _unit(5)
-    t2 = np.array([[i * 15 * FPS, min(i * 15 * FPS + 30 * FPS, DUR_S * FPS)] for i in range(7)], np.int32)        # 30 s windows, 15 s stride
+    cuts = [0, 12, 30, 45, 71, 76, 93, DUR_S]                                                                      # seconds: seven sequences, none like another
+    t2 = np.array([[a * FPS, b * FPS] for a, b in zip(cuts[:-1], cuts[1:])], np.int32)
     t3 = np.array([[i * 20 * FPS, i * 20 * FPS + 3 * FPS] for i in range(5)], np.int32)                           # cues of 3 s every 20 s
     desc = {"title": {"name": name, "year": 2026, "kind": "movie", "ids": {"imdb": "tt0000001"}},
             "versions": {VID.hex(): {"source": {"filename": "does-not-exist.mp4", "size_bytes": 12345, "duration_ms": DUR_S * 1000,
@@ -43,10 +44,10 @@ def make_ene(path: str, name: str = "Synthetic") -> dict:
             "spaces": {SPACE: {"dim": 768, "mrl": [768, 512, 256, 128]}}}
     ene.create(path, TITLE, (FPS, 1), versions=[VersionSpec(VID, fps=(FPS, 1), duration=DUR_S * FPS, reference=True)], description=desc, sections=[
         SectionSpec("title", VID, space=SPACE, modality="mixed", role="title", vectors=_unit(1), texts=[name]),
-        SectionSpec("video.30s", VID, space=SPACE, modality="video", role="window", vectors=x2, times=t2),
+        SectionSpec("video", VID, space=SPACE, modality="video", role="sequence", vectors=x2, times=t2),
         SectionSpec("cue.ron", VID, space=SPACE, modality="text", role="cue", lang="ron", vectors=x3, times=t3, texts=[f"line {i}" for i in range(5)]),
         SectionSpec("tag", VID, space=SPACE, modality="text", role="tag", vectors=_unit(3), texts=["a", "b", "c"])])
-    return {"video.30s": x2, "cue.ron": x3}
+    return {"video": x2, "cue.ron": x3}
 
 
 def main() -> None:
@@ -56,11 +57,11 @@ def main() -> None:
         app = create_app([d], preload=False)
         calls = []
 
-        def stub_embed(text, image, audio):   # instead of the model: the query = the 4th window of video.30s + noise
+        def stub_embed(text, image, audio):   # instead of the model: the query = the 4th sequence of `video` + noise
             if not (text or image or audio):
                 raise HTTPException(400, "empty query")
             calls.append((text, bool(image), bool(audio)))
-            q = x["video.30s"][3] + 0.005 * rng.standard_normal(768).astype(np.float32)   # ||noise|| ~ 0.14 -> cos ~ 0.99
+            q = x["video"][3] + 0.005 * rng.standard_normal(768).astype(np.float32)   # ||noise|| ~ 0.14 -> cos ~ 0.99
             return q / np.linalg.norm(q), {"kind": "stub", "embed_ms": 0.0, "audio_s": None}
 
         app.state.model.embed_query = stub_embed
@@ -76,7 +77,7 @@ def main() -> None:
 
         t = c.get(f"/api/title/{tid}").json()
         ids = [s["id"] for s in t["sections"]]
-        assert ids == ["tag", "title", "cue.ron", "video.30s"], ids                       # the title part first, then by id
+        assert ids == ["tag", "title", "cue.ron", "video"], ids                       # the title part first, then by id
         s3 = next(s for s in t["sections"] if s["id"] == "cue.ron")
         assert s3["texts"] == [f"line {i}" for i in range(5)] and s3["times"][1] == [20000, 23000] and s3["frames"][1] == [500, 575] and s3["has_text"]
         assert s3["part"] == "timeline" and s3["role"] == "cue" and s3["lang"] == "ron" and s3["quant"] == "fp16" and s3["bytes"] > 0
@@ -84,29 +85,29 @@ def main() -> None:
         assert next(s for s in t["sections"] if s["id"] == "tag")["times"] is None
         assert c.get("/api/title/nope").status_code == 404
 
-        r = c.get(f"/api/title/{tid}/section/video.30s/vectors?dim=256")
+        r = c.get(f"/api/title/{tid}/section/video/vectors?dim=256")
         assert r.status_code == 200 and r.headers["x-shape"] == "7x256" and len(r.content) == 7 * 256 * 4
         m = np.frombuffer(r.content, "<f4").reshape(7, 256)
         assert np.allclose(np.linalg.norm(m, axis=1), 1, atol=1e-3)                    # Matryoshka renormalized at read time
         assert c.get(f"/api/title/{tid}/section/nope/vectors").status_code == 404
 
-        # search in the title: window 3 of video.30s must come first; its segment in ms on the axis
+        # search in the title: sequence 3 of `video` must come first; its segment in ms on the axis
         r = c.post("/api/search", data={"q": "something", "scope": "title", "title": tid, "dim": 768, "k": 3})
         assert r.status_code == 200, r.text
         res = r.json()
-        s2 = next(s for s in res["sections"] if s["id"] == "video.30s")
-        assert len(s2["scores"]) == 7 and s2["top"][0]["i"] == 3 and s2["top"][0]["t0"] == 45000 and s2["top"][0]["t1"] == 75000 and s2["top"][0]["score"] > 0.9, s2["top"]
+        s2 = next(s for s in res["sections"] if s["id"] == "video")
+        assert len(s2["scores"]) == 7 and s2["top"][0]["i"] == 3 and s2["top"][0]["t0"] == 45000 and s2["top"][0]["t1"] == 71000 and s2["top"][0]["score"] > 0.9, s2["top"]
         assert [h["score"] for h in s2["top"]] == sorted((h["score"] for h in s2["top"]), reverse=True) and len(s2["top"]) == 3
-        assert s2["part"] == "timeline" and s2["role"] == "window" and s2["modality"] == "video"
+        assert s2["part"] == "timeline" and s2["role"] == "sequence" and s2["modality"] == "video"
         s3 = next(s for s in res["sections"] if s["id"] == "cue.ron"); assert s3["top"][0]["text"].startswith("line ")
         assert res["query"]["dim"] == 768 and res["query"]["k"] == 3 and calls[-1] == ("something", False, False)
 
         res = c.post("/api/search", data={"q": "something", "scope": "title", "title": tid, "dim": 128, "k": 2}).json()
-        assert next(s for s in res["sections"] if s["id"] == "video.30s")["top"][0]["i"] == 3
+        assert next(s for s in res["sections"] if s["id"] == "video")["top"][0]["i"] == 3
 
         res = c.post("/api/search", data={"q": "something", "scope": "library", "dim": 512}).json()
         top = res["titles"][0]
-        assert top["id"] == tid and top["best"]["section"] == "video.30s" and top["parts"]["timeline"] > 0.9 and top["roles"]["window"] > 0.9, res["titles"]
+        assert top["id"] == tid and top["best"]["section"] == "video" and top["parts"]["timeline"] > 0.9 and top["roles"]["sequence"] > 0.9, res["titles"]
         assert "title" in top["parts"] and top["best"]["t0"] == 45000
 
         res = c.post("/api/search", data={"scope": "title", "title": tid}, files={"image": ("x.png", b"\x89PNG fake", "image/png")})

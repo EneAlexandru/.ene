@@ -1,8 +1,8 @@
 """Analyses on the fp32 master vectors and on the written `.ene` file (SPEC §8): the metadata conclusions are drawn from.
 
   section_structure   geometry of one section: temporal coherence, neighbour separability, energy in the Matryoshka prefixes, effective rank
-  cross_alignment     the two 30 s windows (audio / video) on the same grid, a chapter against the windows it contains, the title row
-                      against the summaries, the gap between modalities
+  cross_alignment     the sound and the picture of the same sequence, the picture at a cut against the sequence it opens, the title
+                      row against the summaries, the gap between modalities
   query_analysis      what real queries do: top-1 score, margin, z-score, agreement between sections and between the two languages of a pair
   cold_read           open -> first scores on every section, cold and warm, through the public API; the title-part-only path
   file_profile        where the bytes go: per section, per part, per column, B/min, ratio against the source and against fp32
@@ -88,45 +88,39 @@ def _retrieval(a: np.ndarray, b: np.ndarray, tol: int = 1) -> dict:
             "mean_rank": _r(ranks.mean(), 1), "diag_cos": _r(np.mean(np.diag(S))), "offdiag_cos": _r((S.sum() - np.trace(S)) / (n * (n - 1))) if n > 1 else None}
 
 
-def _centroids_within(outer, inner) -> np.ndarray:
-    cents = []
-    for f0, f1 in outer.times:
-        m = (inner.times[:, 0] >= f0) & (inner.times[:, 0] < f1)
-        v = inner.vectors[m].mean(0) if m.any() else np.zeros(inner.vectors.shape[1], np.float32)
-        cents.append(v / (np.linalg.norm(v) or 1))
-    return np.stack(cents)
+def _same_start(a, b) -> tuple[np.ndarray, np.ndarray] | None:
+    """The rows of two sections that start on the same frame, as two aligned matrices (None below three pairs)."""
+    ia, ib = _by_f0(a), _by_f0(b)
+    common = sorted(set(ia) & set(ib))
+    if len(common) < 3:
+        return None
+    return np.stack([a.vectors[ia[t]] for t in common]), np.stack([b.vectors[ib[t]] for t in common])
 
 
 def cross_alignment(built: Built) -> dict:
     secs = {s.id: s for s in built.sections}
     out: dict = {}
-    # the two 30 s windows on the same grid (aligned by f0)
-    if "audio.30s" in secs and "video.30s" in secs:
-        a, v = secs["audio.30s"], secs["video.30s"]
-        ia, iv = _by_f0(a), _by_f0(v)
-        common = sorted(set(ia) & set(iv))
-        if len(common) > 2:
-            A, V = np.stack([a.vectors[ia[t]] for t in common]), np.stack([v.vectors[iv[t]] for t in common])
-            out["windows_common"] = len(common)
-            out["pairs"] = {"audio.30s→video.30s": _retrieval(A, V), "video.30s→audio.30s": _retrieval(V, A)}
-            out["cos_audio_video_same_window"] = _r((A * V).sum(1).mean())
-            ca, cv = A.mean(0), V.mean(0)
-            out["centroid_cos"] = {"audio.30s|video.30s": _r(ca @ cv / (np.linalg.norm(ca) * np.linalg.norm(cv)))}
-    # a chapter against the centroid of the windows it contains
-    if "chapter" in secs and secs["chapter"].count > 1:
-        for sid in ("video.30s", "audio.30s"):
-            if sid in secs:
-                out[f"chapter_vs_{sid}_centroid"] = _retrieval(secs["chapter"].vectors, _centroids_within(secs["chapter"], secs[sid]), tol=0)
-    # the title row against the summaries, the tags, the synopsis and the mean of the chapters
+    # the sound and the picture of the same sequence (rows that start on the same frame)
+    if "audio" in secs and "video" in secs and (av := _same_start(secs["audio"], secs["video"])):
+        A, V = av
+        out["sequences_common"] = len(A)
+        out["pairs"] = {"audio→video": _retrieval(A, V), "video→audio": _retrieval(V, A)}
+        out["cos_audio_video_same_sequence"] = _r((A * V).sum(1).mean())
+        ca, cv = A.mean(0), V.mean(0)
+        out["centroid_cos"] = {"audio|video": _r(ca @ cv / (np.linalg.norm(ca) * np.linalg.norm(cv)))}
+    # the picture at a cut against the video row of the sequence it opens
+    if "frame" in secs and "video" in secs and (fv := _same_start(secs["frame"], secs["video"])):
+        F, V = fv
+        out["frames_common"] = len(F)
+        out["frame_vs_video"] = _retrieval(F, V)
+        out["cos_frame_video_same_sequence"] = _r((F * V).sum(1).mean())
+    # the title row against the summaries, the tags and the synopsis
     if "title" in secs:
         t = secs["title"].vectors[0]
-        d = {sid: _r((s.vectors @ t).mean()) for sid, s in secs.items() if s.role in ("summary", "tag", "synopsis", "person")}
-        if "chapter" in secs:
-            d["chapter_mean"] = _r((secs["chapter"].vectors @ t).mean())
-        out["title_cos"] = d
+        out["title_cos"] = {sid: _r((s.vectors @ t).mean()) for sid, s in secs.items() if s.role in ("summary", "tag", "synopsis", "person")}
     # the gap between modalities: the image summary against the audio summary
-    if "summary.frame" in secs and "summary.audio.30s" in secs:
-        out["modality_gap_cos"] = _r(secs["summary.frame"].vectors[0] @ secs["summary.audio.30s"].vectors[0])
+    if "summary.frame" in secs and "summary.audio" in secs:
+        out["modality_gap_cos"] = _r(secs["summary.frame"].vectors[0] @ secs["summary.audio"].vectors[0])
     return out
 
 
@@ -147,9 +141,15 @@ def read_queries(path: str) -> tuple[list[str], list[tuple[int, int]]]:
     return texts, pairs
 
 
-def query_analysis(built: Built, texts: list[str], qv: np.ndarray, pairs: list[tuple[int, int]], agree_s: float = 30.0, min_count: int = 5) -> dict:
+def query_analysis(built: Built, texts: list[str], qv: np.ndarray, pairs: list[tuple[int, int]], min_count: int = 5) -> dict:
+    """Text queries against every timeline section. Two best rows are "the same moment" when their segments share a frame."""
     secs = [s for s in sorted(built.sections, key=lambda s: (s.timeline, s.id)) if s.count >= min_count and s.timeline]
-    per_sec, top_time = {}, {}
+    per_sec, top_time, top_seg = {}, {}, {}
+
+    def same(a: np.ndarray, b: np.ndarray) -> dict:              # segments [n, 2] against segments [n, 2]
+        gap = np.maximum(0, np.maximum(a[:, 0], b[:, 0]) - np.minimum(a[:, 1], b[:, 1]))          # frames between them; 0 = they share a frame
+        return {"same_moment": _r(np.mean(gap == 0)), "median_gap_s": _r(np.median(built.seconds(gap)), 1)}
+
     for s in secs:
         S = qv @ s.vectors.T
         order = np.argsort(-S, axis=1)
@@ -157,6 +157,7 @@ def query_analysis(built: Built, texts: list[str], qv: np.ndarray, pairs: list[t
         mu, sd = S.mean(axis=1), S.std(axis=1)
         z = (t1 - mu) / np.where(sd > 0, sd, 1)
         top_time[s.id] = built.seconds(s.times[order[:, 0], 0])
+        top_seg[s.id] = s.times[order[:, 0]].astype(np.int64)
         per_sec[s.id] = {"count": int(s.count), "role": s.role, "modality": s.modality, "top1_mean": _r(t1.mean()), "top1_min": _r(t1.min()), "top1_max": _r(t1.max()),
                          "margin_mean": _r((t1 - t2).mean()), "z_mean": _r(z.mean(), 2), "score_mean": _r(mu.mean()), "score_std_mean": _r(sd.mean()),
                          "top1_t_s": [int(t) for t in top_time[s.id]], "top1_score": [_r(v, 3) for v in t1]}
@@ -164,13 +165,11 @@ def query_analysis(built: Built, texts: list[str], qv: np.ndarray, pairs: list[t
     agree = {}
     for i, a in enumerate(sids):
         for b in sids[i + 1:]:
-            d = np.abs(top_time[a] - top_time[b])
-            agree[f"{a}|{b}"] = {"within_30s": _r(np.mean(d <= agree_s)), "within_60s": _r(np.mean(d <= 2 * agree_s)), "median_gap_s": _r(np.median(d), 1)}
+            agree[f"{a}|{b}"] = same(top_seg[a], top_seg[b])
     pair_agree = {}
     if pairs:
         for sid in sids:
-            d = np.array([abs(top_time[sid][i] - top_time[sid][j]) for i, j in pairs])
-            pair_agree[sid] = {"within_30s": _r(np.mean(d <= agree_s)), "within_60s": _r(np.mean(d <= 2 * agree_s)), "median_gap_s": _r(np.median(d), 1)}
+            pair_agree[sid] = same(top_seg[sid][[i for i, _ in pairs]], top_seg[sid][[j for _, j in pairs]])
         cs = np.array([float(qv[i] @ qv[j]) for i, j in pairs])
         pair_agree["query_cos_pairs"] = {"mean": _r(cs.mean()), "min": _r(cs.min())}
     best = []

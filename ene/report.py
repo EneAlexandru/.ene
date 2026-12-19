@@ -26,7 +26,7 @@ from .api import DEFAULT_POLICY_NAME, policy_of
 from .build import build_title, load_master, save_master, write_ene
 from .telemetry import Telemetry, host_info
 
-STAGE_ORDER = ["probe", "decode_media", "decode_audio", "decode_frames", "scene_detect", "frame", "audio.5s", "audio.30s", "video.30s", "chapter", "title"]
+STAGE_ORDER = ["probe", "decode_media", "decode_audio", "decode_frames", "frame", "audio", "video", "title"]
 
 
 def _log_to(path: str):
@@ -149,6 +149,12 @@ def aggregate_md(results: list[dict]) -> str:
                  f"{_f(wall)} | {_f(dur / wall if wall else None)} | {_f(b.get('vram_peak_gib'), 2)} GiB | {_f(b.get('rss_peak_gib'), 2)} GiB | {f['bytes'] / 1024:,.0f} KB | {_f(f['bytes_per_min'], 0)} | {_f(f['ratio_vs_source'], 0)}x | {_f(f['ratio_vs_fp32'], 1)}x |")
     L.append("")
 
+    L += ["## Sequences (cut to cut; the rows of `video` and `audio`)", "", "| title | scene cuts | sequences | sound rows beyond one per sequence (more than a context holds) | shortest | median | 90 % below | longest |", "|---|---|---|---|---|---|---|---|"]
+    for t in results:
+        q = t["build"].get("meta", {}).get("sequences") or {}
+        L.append(f"| {t['slug']} | {q.get('cuts', '')} | {q.get('count', '')} | {q.get('split', '')} | {_f(q.get('min_s'), 2, ' s')} | {_f(q.get('median_s'), 2, ' s')} | {_f(q.get('p90_s'), 2, ' s')} | {_f(q.get('max_s'), 2, ' s')} |")
+    L.append("")
+
     stage_names = STAGE_ORDER + sorted({s["name"] for t in results for s in t.get("build", {}).get("stages", []) if s["name"].startswith("cue.")})
     L += ["## Stages (compute seconds per minute of film; in parentheses: real-time factor)", "", "| stage | " + " | ".join(t["slug"] for t in results) + " | mean |", "|---|" + "---|" * (len(results) + 1)]
     for name in stage_names:
@@ -216,16 +222,16 @@ def aggregate_md(results: list[dict]) -> str:
                  f"{_f(m('centroid_norm'), 3)} | {_f(m('prefix_energy.512'), 3)} / {_f(m('prefix_energy.256'), 3)} / {_f(m('prefix_energy.128'), 3)} | {_f(m('effective_rank'), 1)} | {_f(m('dims_for_90pct_var'), 0)} | {_f(m('mrl_cos_err.256.mean'), 4)} |")
     L.append("")
 
-    L += ["## Alignment between sections (the 30 s windows on the same grid; a chapter against the centroid of the windows it contains)", "",
-          "| title | windows | audio->video r@1 / r@1±1 | video->audio r@1 / r@1±1 | diag cos | off-diag cos | cos(audio, video) same window | chapter->video windows r@1 | chapter->audio windows r@1 | title·summaries | modality gap |",
+    L += ["## Alignment between sections (the sound and the picture of the same sequence; the picture at a cut against the sequence it opens)", "",
+          "| title | sequences | audio->video r@1 / r@1±1 | video->audio r@1 / r@1±1 | diag cos | off-diag cos | cos(audio, video) same sequence | frame->video r@1 / r@1±1 | cos(frame, video) same sequence | title·summaries | modality gap |",
           "|---|---|---|---|---|---|---|---|---|---|---|"]
     for t in results:
         a = t["alignment"]; p = a.get("pairs", {})
-        av = p.get("audio.30s→video.30s", {}); va = p.get("video.30s→audio.30s", {})
+        av = p.get("audio→video", {}); va = p.get("video→audio", {}); fv = a.get("frame_vs_video", {})
         tc = a.get("title_cos", {})
-        L.append(f"| {t['slug']} | {a.get('windows_common', '')} | {_f(av.get('recall@1'), 2)} / {_f(av.get('recall@1±1'), 2)} | {_f(va.get('recall@1'), 2)} / {_f(va.get('recall@1±1'), 2)} | "
-                 f"{_f(av.get('diag_cos'), 3)} | {_f(av.get('offdiag_cos'), 3)} | {_f(a.get('cos_audio_video_same_window'), 3)} | "
-                 f"{_f(a.get('chapter_vs_video.30s_centroid', {}).get('recall@1'), 2)} | {_f(a.get('chapter_vs_audio.30s_centroid', {}).get('recall@1'), 2)} | "
+        L.append(f"| {t['slug']} | {a.get('sequences_common', '')} | {_f(av.get('recall@1'), 2)} / {_f(av.get('recall@1±1'), 2)} | {_f(va.get('recall@1'), 2)} / {_f(va.get('recall@1±1'), 2)} | "
+                 f"{_f(av.get('diag_cos'), 3)} | {_f(av.get('offdiag_cos'), 3)} | {_f(a.get('cos_audio_video_same_sequence'), 3)} | "
+                 f"{_f(fv.get('recall@1'), 2)} / {_f(fv.get('recall@1±1'), 2)} | {_f(a.get('cos_frame_video_same_sequence'), 3)} | "
                  + ", ".join(f"{k} {_f(v, 2)}" for k, v in tc.items() if k.startswith("summary.")) + f" | {_f(a.get('modality_gap_cos'), 3)} |")
     L.append("")
 
@@ -234,19 +240,19 @@ def aggregate_md(results: list[dict]) -> str:
         for sid, s in t.get("queries", {}).get("sections", {}).items():
             L.append(f"| {t['slug']} | {sid} | {_f(s['top1_mean'], 3)} | {_f(s['margin_mean'], 4)} | {_f(s['z_mean'], 2)} | {_f(s['score_mean'], 3)} | {_f(s['score_std_mean'], 4)} |")
     L.append("")
-    L += ["### Agreement between sections (fraction of queries whose top-1 moment coincides within ±30 s / ±60 s)", "", "| title | pair | ±30 s | ±60 s | median gap |", "|---|---|---|---|---|"]
+    L += ["### Agreement between sections (fraction of queries whose best rows in the two sections share a frame)", "", "| title | pair | same moment | median gap |", "|---|---|---|---|"]
     for t in results:
         for k, v in t.get("queries", {}).get("agreement", {}).items():
-            L.append(f"| {t['slug']} | {k} | {_f(v['within_30s'], 2)} | {_f(v['within_60s'], 2)} | {_f(v['median_gap_s'], 0)} s |")
+            L.append(f"| {t['slug']} | {k} | {_f(v['same_moment'], 2)} | {_f(v['median_gap_s'], 0)} s |")
     L.append("")
-    L += ["### Language pairs (the same query in two languages: same moment?)", "", "| title | section | ±30 s | ±60 s | median gap | cos(q_a, q_b) |", "|---|---|---|---|---|---|"]
+    L += ["### Language pairs (the same query in two languages: the same row?)", "", "| title | section | same moment | median gap | cos(q_a, q_b) |", "|---|---|---|---|---|"]
     for t in results:
         pa = t.get("queries", {}).get("language_pairs", {})
         qc = pa.get("query_cos_pairs", {})
         for sid, v in pa.items():
             if sid == "query_cos_pairs":
                 continue
-            L.append(f"| {t['slug']} | {sid} | {_f(v['within_30s'], 2)} | {_f(v['within_60s'], 2)} | {_f(v['median_gap_s'], 0)} s | {_f(qc.get('mean'), 3)} (min {_f(qc.get('min'), 3)}) |")
+            L.append(f"| {t['slug']} | {sid} | {_f(v['same_moment'], 2)} | {_f(v['median_gap_s'], 0)} s | {_f(qc.get('mean'), 3)} (min {_f(qc.get('min'), 3)}) |")
     L.append("")
 
     L += ["## Reading (.ene -> first scores on every section, through the public API)", "", "| title | file | rows | cold: open+sha256 | cold: decode | cold: GEMM | cold total | warm total | open without verification | title part only (\"which title?\") |", "|---|---|---|---|---|---|---|---|---|---|"]
@@ -270,17 +276,20 @@ def run_manifest(manifest_path: str, rebuild: bool = False, only: list[str] | No
     model = Embedder()
     host["model"] = model.space() | {"load_s": round(model.load_s, 2), "vram_after_load_gib": round(model.vram(), 3)}
     log(f"[model] {model.name} on {model.device} {model.dtype} loaded in {model.load_s:.1f}s, VRAM {model.vram():.2f} GiB")
-    results = []
+    results, failed = [], []
     for e in entries:
         try:
             results.append(run_title(e, model, bench_dir, policy, rebuild, host, log))
         except Exception as ex:  # noqa: BLE001
+            failed.append(e["slug"])
             log(f"[{e['slug']}] ERROR: {type(ex).__name__}: {ex}")
             traceback.print_exc()
     if results:
         aggregate_from_disk(bench_dir)
         log(f"=== wrote {bench_dir}/telemetry.md + telemetry.json")
     lf.close()
+    if failed:                                           # the other titles are done and aggregated; a failed one is never a quiet success
+        raise RuntimeError(f"{len(failed)} of {len(entries)} titles failed: {', '.join(failed)}")
     return results
 
 

@@ -31,7 +31,7 @@ def recall_at_k(truth: np.ndarray, pred: np.ndarray) -> float:
 
 def recall_tolerant(truth: np.ndarray, pred: np.ndarray, tol: int = 1) -> float:
     """A true neighbour counts as found if the prediction contains a row within `tol` positions of it.
-    Sections are in temporal order, so ±1 = the adjacent row (an overlapping window, the next frame)."""
+    Sections are in temporal order, so ±1 = the adjacent row (the next sequence, the next frame)."""
     hits, total = 0, 0
     for t, p in zip(truth, pred):
         p = np.asarray(p)

@@ -1,7 +1,7 @@
 """Telemetry (SPEC §13): the runtime environment and the timed stages of the pipeline.
 
     tel = Telemetry()
-    with tel.stage("L2.audio.30s", items=n, media_s=sec) as rec:
+    with tel.stage("audio", items=n, media_s=sec) as rec:
         ...                      # rec is a dict; fields can be added from inside the block
     tel.to_dict()                # {"host": ..., "stages": [...], "total_wall_s": ...}
 
